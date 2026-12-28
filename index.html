@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="description" content="DeutschBus: app offline-first para estudio diario de alemán A1.1→A1.2 con Flashcards SRS tipo Anki, flujo guiado de autobús, orden de bloques V2/Satzklammer, temporizador 4-3-2 y seguimiento de las 4 Ramas de Nation.">
+  <meta name="theme-color" content="#0f766e">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <title>DeutschBus — Alemán Offline</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" type="image/svg+xml" href="./icons/icon.svg">
+  <link rel="apple-touch-icon" href="./icons/icon-192.png">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">DE</div>
+      <div>
+        <div class="brand-title">DeutschBus</div>
+        <div class="brand-sub"><span id="weekLabel">Semana 1</span> · A1.1 → A1.2</div>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <span id="netStatus" class="net-pill" title="Estado de conexión">Offline listo</span>
+      <button id="themeToggle" class="icon-btn" type="button" aria-label="Cambiar tema claro u oscuro" title="Cambiar tema">
+        <svg id="themeIcon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <main class="app-main">
+    <!-- Install Banner (Android Chrome beforeinstallprompt) -->
+    <div id="installBanner" class="install-banner">
+      <div><strong>Instala DeutschBus</strong> en tu pantalla de inicio para abrirla como app 100% offline.</div>
+      <button id="btnInstallTop" class="btn btn-primary btn-sm" type="button">Instalar</button>
+    </div>
+
+    <!-- VIEW 1: HOY (Guided flow) -->
+    <section id="view-today" class="view active" aria-labelledby="todayHeading">
+      <h1 id="todayHeading" class="sr-only">Sesión guiada de hoy</h1>
+
+      <div id="dayStrip" class="day-strip" role="tablist" aria-label="Días de la semana"></div>
+
+      <div id="todayHome"></div>
+      <div id="sessionPlayer" style="display:none;"></div>
+    </section>
+
+    <!-- VIEW 2: SRS (Anki + Ordenar bloques + Escribir) -->
+    <section id="view-srs" class="view" aria-labelledby="srsHeading">
+      <div class="row" style="justify-content:space-between; align-items:flex-end;">
+        <div>
+          <h1 id="srsHeading" class="page-title">Tarjetas SRS</h1>
+          <p class="page-lead mb-0">Intervalos 1 → 3 → 7 → 14 → 30 → 60 → 120 días.</p>
+        </div>
+        <button id="btnNewCard" class="btn btn-soft btn-sm" type="button" style="white-space:nowrap; flex-shrink:0;">+ Nueva</button>
+      </div>
+
+      <div class="seg mt-3" id="srsModeSeg" role="tablist" aria-label="Modo de estudio SRS">
+        <button type="button" data-mode="anki" class="active">Cloze (Anki)</button>
+        <button type="button" data-mode="blocks">Bloques V2</button>
+        <button type="button" data-mode="write">Escribir</button>
+      </div>
+
+      <div class="row-wrap" style="margin-bottom:12px;" id="srsFilterRow">
+        <button type="button" class="phase-pill active" data-filter="due">Pendientes / Nuevas</button>
+        <button type="button" class="phase-pill" data-filter="hard">Difíciles (1–2)</button>
+        <button type="button" class="phase-pill" data-filter="all">Todas</button>
+      </div>
+
+      <div id="srsStage"></div>
+    </section>
+
+    <!-- VIEW 3: FLUIDEZ (4-3-2 Timer & Pushed Output) -->
+    <section id="view-fluency" class="view" aria-labelledby="fluencyHeading">
+      <h1 id="fluencyHeading" class="page-title">Fluidez y Output</h1>
+      <p class="page-lead">Alterna <em>Pushed Output</em> (L/Mi/V) y técnica <strong>4-3-2</strong> (M/J/S).</p>
+
+      <div class="seg" id="fluencySeg">
+        <button type="button" data-ftab="timer" class="active">Temporizador 4-3-2</button>
+        <button type="button" data-ftab="output">Monólogo escrito</button>
+      </div>
+
+      <div id="fluencyTimerPane" class="card">
+        <div class="phase-pills" style="justify-content:center;">
+          <span class="phase-pill active" id="pPill0">Ronda 1 · 4 min</span>
+          <span class="phase-pill" id="pPill1">Ronda 2 · 3 min</span>
+          <span class="phase-pill" id="pPill2">Ronda 3 · 2 min</span>
+        </div>
+
+        <label class="field-label" for="timerPromptInput" style="margin-top:0;">Tema de hoy (solo material conocido)</label>
+        <input id="timerPromptInput" class="input" type="text" value="Mi rutina y mi tiempo libre">
+
+        <div class="timer-shell">
+          <div class="timer-ring-wrap">
+            <svg viewBox="0 0 210 210" aria-hidden="true">
+              <circle cx="105" cy="105" r="92" fill="none" stroke="var(--bg-subtle)" stroke-width="11"/>
+              <circle id="timerRing" cx="105" cy="105" r="92" fill="none" stroke="var(--accent)" stroke-width="11" stroke-linecap="round" stroke-dasharray="578" stroke-dashoffset="0"/>
+            </svg>
+            <div class="timer-center">
+              <div id="timerDigits" class="timer-digits">04:00</div>
+              <div id="timerPhaseLbl" class="timer-phase">Ronda 1 de 3</div>
+            </div>
+          </div>
+
+          <div class="row" style="width:100%;">
+            <button id="btnTimerToggle" class="btn btn-primary flex-1" type="button">Iniciar</button>
+            <button id="btnTimerNext" class="btn btn-outline" type="button">Siguiente</button>
+            <button id="btnTimerReset" class="btn btn-outline" type="button">Reset</button>
+          </div>
+          <p class="muted mt-2 mb-0" style="text-align:center;">Aviso suave con vibración/sonido al terminar cada ronda. Al cerrar las 3 rondas se suma +9 min a <strong>Fluidez</strong>.</p>
+        </div>
+      </div>
+
+      <div id="fluencyOutputPane" style="display:none;">
+        <div class="card">
+          <div class="card-tags">
+            <span class="tag amber">Pushed Output</span>
+            <span id="outputWordCount" class="muted">0 palabras</span>
+          </div>
+          <p id="outputTopic" style="font-weight:700; margin:10px 0 8px; font-size:0.95rem;"></p>
+          <div id="outputChecklist"></div>
+          <label class="field-label" for="outputTextarea">Anota 3–5 frases (para auditar después)</label>
+          <textarea id="outputTextarea" class="textarea" spellcheck="false" autocorrect="off" autocapitalize="off" autocomplete="off" placeholder="Heute arbeite ich ...&#10;Bei meiner Arbeit ...&#10;In meiner Freizeit ..."></textarea>
+          <div class="de-bar" data-target="outputTextarea">
+            <span class="lbl">DE:</span>
+            <button type="button" class="de-key" data-ch="ä">ä</button>
+            <button type="button" class="de-key" data-ch="ö">ö</button>
+            <button type="button" class="de-key" data-ch="ü">ü</button>
+            <button type="button" class="de-key" data-ch="Ä">Ä</button>
+            <button type="button" class="de-key" data-ch="Ö">Ö</button>
+            <button type="button" class="de-key" data-ch="Ü">Ü</button>
+            <button type="button" class="de-key" data-ch="ß">ß</button>
+          </div>
+          <div class="row mt-3">
+            <button id="btnSaveOutput" class="btn btn-primary flex-1" type="button">Guardar entrada (+10 min)</button>
+          </div>
+        </div>
+
+        <div class="section-label"><span>Historial guardado offline</span></div>
+        <div id="outputLogList"></div>
+      </div>
+    </section>
+
+    <!-- VIEW 4: PROGRESO & SYNC -->
+    <section id="view-progress" class="view" aria-labelledby="progressHeading">
+      <h1 id="progressHeading" class="page-title">Progreso y Sync</h1>
+      <p class="page-lead">4 Ramas de Paul Nation (meta: 195 min × 4 = 780 min / sem).</p>
+
+      <div class="card">
+        <div class="row" style="justify-content:space-between; margin-bottom:10px;">
+          <strong>Minutos semanales</strong>
+          <span id="totalMinutesLbl" class="tag teal">0 / 780 min</span>
+        </div>
+        <div id="ramasContainer"></div>
+      </div>
+
+      <div class="card">
+        <div class="row" style="justify-content:space-between;">
+          <strong>Distribución SRS (etapas 0–7)</strong>
+          <span id="srsTotalBadge" class="muted">15 tarjetas</span>
+        </div>
+        <div id="stageChart" class="stage-bars"></div>
+        <p class="muted mt-2 mb-0" style="text-align:center;">0=Nueva · 1=1d · 2=3d · 3=7d · 4=14d · 5=30d · 6=60d · 7=120d</p>
+      </div>
+
+      <div class="card">
+        <strong style="display:block; margin-bottom:4px;">Sincronización y respaldo (1 sola fuente)</strong>
+        <p class="muted" style="margin-top:0;">Exporta tu avance cuando tengas Wi-Fi para actualizar <code>Progreso_Aleman.md</code> y <code>Flashcards_SRS.xlsx</code>, o importa el JSON de la Semana 2.</p>
+        <div class="row-wrap">
+          <button id="btnExportTxt" class="btn btn-primary btn-sm flex-1" type="button">Copiar resumen .txt</button>
+          <button id="btnExportJson" class="btn btn-soft btn-sm flex-1" type="button">Respaldo .json</button>
+        </div>
+        <div class="row-wrap mt-2">
+          <button id="btnExportCsv" class="btn btn-outline btn-sm flex-1" type="button">CSV Anki/Excel</button>
+          <button id="btnImportJson" class="btn btn-outline btn-sm flex-1" type="button">Importar .json</button>
+          <input id="importFileInput" type="file" accept=".json,application/json" class="sr-only">
+        </div>
+        <div id="exportPreview" class="code-preview" style="display:none;"></div>
+      </div>
+
+      <div class="card">
+        <strong style="display:block; margin-bottom:4px;">App offline y mantenimiento</strong>
+        <p class="muted" style="margin-top:0;" id="pwaStatusText">Service Worker activo para uso sin internet.</p>
+        <div class="row-wrap">
+          <button id="btnInstallSettings" class="btn btn-soft btn-sm flex-1" type="button" style="display:none;">Instalar app</button>
+          <button id="btnResetAll" class="btn btn-danger-soft btn-sm flex-1" type="button">Reiniciar avance</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Bottom Navigation -->
+  <nav class="bottom-nav" aria-label="Navegación principal">
+    <button type="button" class="nav-btn active" data-view="today">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/>
+      </svg>
+      <span>Hoy</span>
+    </button>
+    <button type="button" class="nav-btn" data-view="srs">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="3" y="5" width="18" height="14" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/>
+      </svg>
+      <span>SRS</span>
+      <span id="navDueBadge" class="nav-dot" style="display:none;">0</span>
+    </button>
+    <button type="button" class="nav-btn" data-view="fluency">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/>
+      </svg>
+      <span>Fluidez</span>
+    </button>
+    <button type="button" class="nav-btn" data-view="progress">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/>
+      </svg>
+      <span>Progreso</span>
+    </button>
+  </nav>
+
+  <!-- Modal: Add new card -->
+  <div id="newCardModal" class="modal-bg" role="dialog" aria-modal="true" aria-labelledby="newCardTitle">
+    <div class="modal">
+      <h3 id="newCardTitle">Agregar tarjeta (captura de video)</h3>
+      <p class="muted" style="margin-top:0;">Incluye artículo + plural o verbo con auxiliar/preposición.</p>
+      <label class="field-label" for="ncType">Tipo</label>
+      <select id="ncType" class="input">
+        <option value="Sustantivo">Sustantivo</option>
+        <option value="Verbo">Verbo</option>
+        <option value="Estructura">Estructura / Conector</option>
+        <option value="Frase">Frase útil</option>
+      </select>
+      <label class="field-label" for="ncPrompt">Frente (usa ___ para el hueco)</label>
+      <input id="ncPrompt" class="input" type="text" spellcheck="false" autocapitalize="off" placeholder="Ej. Ich fahre mit dem ___ zur Arbeit.">
+      <label class="field-label" for="ncAnswer">Reverso / Respuesta</label>
+      <input id="ncAnswer" class="input" type="text" spellcheck="false" autocapitalize="off" placeholder="Ej. der Bus, -se (mit dem Bus)">
+      <label class="field-label" for="ncWrite">Palabra clave para modo Escribir (opcional)</label>
+      <input id="ncWrite" class="input" type="text" spellcheck="false" autocapitalize="off" placeholder="Ej. Bus">
+      <label class="field-label" for="ncMorph">Pista morfológica / valencia</label>
+      <input id="ncMorph" class="input" type="text" placeholder="Ej. mit + Dativ · masc. → dem">
+      <label class="field-label" for="ncExample">Oración ejemplo (i+1)</label>
+      <input id="ncExample" class="input" type="text" spellcheck="false" autocapitalize="off" placeholder="Ej. Jeden Morgen fahre ich mit dem Bus.">
+      <div class="de-bar" data-target="ncPrompt">
+        <span class="lbl">DE:</span>
+        <button type="button" class="de-key" data-ch="ä">ä</button>
+        <button type="button" class="de-key" data-ch="ö">ö</button>
+        <button type="button" class="de-key" data-ch="ü">ü</button>
+        <button type="button" class="de-key" data-ch="Ä">Ä</button>
+        <button type="button" class="de-key" data-ch="Ö">Ö</button>
+        <button type="button" class="de-key" data-ch="Ü">Ü</button>
+        <button type="button" class="de-key" data-ch="ß">ß</button>
+      </div>
+      <div class="row mt-3">
+        <button id="btnCancelNewCard" class="btn btn-outline flex-1" type="button">Cancelar</button>
+        <button id="btnSubmitNewCard" class="btn btn-primary flex-1" type="button">Guardar tarjeta</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Reset confirmation -->
+  <div id="resetModal" class="modal-bg" role="dialog" aria-modal="true" aria-labelledby="resetTitle">
+    <div class="modal">
+      <h3 id="resetTitle">¿Reiniciar todo el progreso local?</h3>
+      <p class="muted">Se borrarán las etapas SRS, minutos, notas de monólogo y tarjetas personalizadas guardadas en este navegador. Exporta un respaldo <code>.json</code> antes si quieres conservarlo.</p>
+      <div class="row mt-3">
+        <button id="btnCancelReset" class="btn btn-outline flex-1" type="button">Cancelar</button>
+        <button id="btnConfirmReset" class="btn btn-danger-soft flex-1" type="button">Sí, reiniciar</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="./data/week01.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

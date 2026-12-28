@@ -1,0 +1,33 @@
+{
+  "name": "DeutschBus — Alemán Offline",
+  "short_name": "DeutschBus",
+  "description": "Estudio diario offline de alemán (A1.1→A1.2): Flashcards SRS tipo Anki, flujo guiado de autobús, orden V2/Satzklammer, temporizador 4-3-2 y seguimiento de las 4 Ramas de Nation.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f6f4ee",
+  "theme_color": "#0f766e",
+  "lang": "es",
+  "categories": ["education"],
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
