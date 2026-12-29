@@ -130,16 +130,17 @@
   function speakBtnsHtml(text) {
     const safe = esc(text);
     return `<span class="speak-group">
-      <button type="button" class="speak-btn" data-speak="${safe}" data-rate="1.0" title="Escuchar normal">🔊</button>
-      <button type="button" class="speak-btn" data-speak="${safe}" data-rate="0.7" title="Escuchar lento">🐢</button>
+      <button type="button" class="speak-btn" data-speak="${safe}" data-speed="1.0" title="Escuchar normal">🔊</button>
+      <button type="button" class="speak-btn" data-speak="${safe}" data-speed="0.7" title="Escuchar lento">🐢</button>
     </span>`;
   }
 
   document.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-speak]");
     if (!btn) return;
+    e.preventDefault();
     e.stopPropagation();
-    speakDE(btn.dataset.speak, Number(btn.dataset.rate) || 1.0);
+    speakDE(btn.dataset.speak, Number(btn.dataset.speed) || 1.0);
   });
 
   // ── IndexedDB Audio Vault ──────────────────────────────────────────────
@@ -509,7 +510,7 @@
             </table>
           </div>
           <p class="muted mt-2 mb-0"><strong>Nota:</strong> ${esc(f.note)}</p>
-          ${f.id === "pronunciation" ? `<div class="row-wrap mt-2">${["Äpfel", "Wörter", "München", "weiß", "Straße", "Deutschland", "Schule", "wohnen"].map((w) => `<button type="button" class="speak-btn" data-speak="${w}" data-rate="0.8">🔊 ${w}</button>`).join("")}</div>` : ""}
+          ${f.id === "pronunciation" ? `<div class="row-wrap mt-2">${["Äpfel", "Wörter", "München", "weiß", "Straße", "Deutschland", "Schule", "wohnen"].map((w) => `<button type="button" class="speak-btn" data-speak="${w}" data-speed="0.8">🔊 ${w}</button>`).join("")}</div>` : ""}
         </div>
       `).join("")}
     `;
@@ -792,7 +793,8 @@
     const gClass = ["der", "die", "das"].includes(card.gender) ? `card-${card.gender}` : "";
     const promptHtml = esc(card.prompt).replace(/___/g, '<span class="cloze-blank">&nbsp;&nbsp;</span>');
     const artHtml = card.img && ICONS[card.img] ? `<div class="card-art">${ICONS[card.img]}</div>` : "";
-    const speakTarget = card.example || card.term || card.answer;
+    const speakTarget = card.term || card.answer;
+    const frontSpeakText = card.prompt.replace(/___/g, " ... ");
 
     let body = "";
     if (srsMode === "anki") {
@@ -804,7 +806,7 @@
           </div>
           ${artHtml}
           <div class="cloze-prompt">${promptHtml}</div>
-          <div style="text-align:center;">${speakBtnsHtml(speakTarget)}</div>
+          <div style="text-align:center;">${speakBtnsHtml(answerRevealed ? speakTarget : frontSpeakText)}</div>
           ${answerRevealed ? `
             <div class="answer-panel">
               <div class="answer-main">${esc(card.answer)}</div>
@@ -817,10 +819,10 @@
         ${!answerRevealed
           ? '<button id="btnReveal" type="button" class="btn btn-primary btn-block">Mostrar respuesta</button>'
           : `<div class="rating-grid">
-              <button type="button" class="rate-btn rate-1" data-rate="1"><span class="rn">1 · Otra vez</span><span class="ri">Hoy</span></button>
-              <button type="button" class="rate-btn rate-2" data-rate="2"><span class="rn">2 · Difícil</span><span class="ri">${INTERVALS[Math.max(1, prog.stage)]} d</span></button>
-              <button type="button" class="rate-btn rate-3" data-rate="3"><span class="rn">3 · Bien</span><span class="ri">${INTERVALS[Math.min(7, prog.stage + 1)]} d</span></button>
-              <button type="button" class="rate-btn rate-4" data-rate="4"><span class="rn">4 · Fácil</span><span class="ri">${INTERVALS[Math.min(7, prog.stage + 2)]} d</span></button>
+              <button type="button" class="rate-btn rate-1" data-srs-rate="1"><span class="rn">1 · Otra vez</span><span class="ri">Hoy</span></button>
+              <button type="button" class="rate-btn rate-2" data-srs-rate="2"><span class="rn">2 · Difícil</span><span class="ri">${INTERVALS[Math.max(1, prog.stage)]} d</span></button>
+              <button type="button" class="rate-btn rate-3" data-srs-rate="3"><span class="rn">3 · Bien</span><span class="ri">${INTERVALS[Math.min(7, prog.stage + 1)]} d</span></button>
+              <button type="button" class="rate-btn rate-4" data-srs-rate="4"><span class="rn">4 · Fácil</span><span class="ri">${INTERVALS[Math.min(7, prog.stage + 2)]} d</span></button>
             </div>`}
       `;
     } else if (srsMode === "blocks") {
@@ -839,15 +841,15 @@
           <button id="btnChkBlk" type="button" class="btn btn-primary flex-1">Comprobar</button>
         </div>
         ${blockChecked ? `<div class="rating-grid mt-2">
-          <button type="button" class="rate-btn rate-1" data-rate="1"><span class="rn">1</span><span class="ri">Hoy</span></button>
-          <button type="button" class="rate-btn rate-2" data-rate="2"><span class="rn">2</span><span class="ri">1 d</span></button>
-          <button type="button" class="rate-btn rate-3" data-rate="3"><span class="rn">3</span><span class="ri">+1</span></button>
-          <button type="button" class="rate-btn rate-4" data-rate="4"><span class="rn">4</span><span class="ri">+2</span></button>
+          <button type="button" class="rate-btn rate-1" data-srs-rate="1"><span class="rn">1</span><span class="ri">Hoy</span></button>
+          <button type="button" class="rate-btn rate-2" data-srs-rate="2"><span class="rn">2</span><span class="ri">1 d</span></button>
+          <button type="button" class="rate-btn rate-3" data-srs-rate="3"><span class="rn">3</span><span class="ri">+1</span></button>
+          <button type="button" class="rate-btn rate-4" data-srs-rate="4"><span class="rn">4</span><span class="ri">+2</span></button>
         </div>` : ""}`;
       }
     } else {
       body = `<div class="srs-card ${gClass}">
-        <div class="card-tags">${genderBadge(card.gender)}${speakBtnsHtml(card.term || speakTarget)}</div>
+        <div class="card-tags">${genderBadge(card.gender)}${speakBtnsHtml(writeChecked ? (card.term || speakTarget) : frontSpeakText)}</div>
         ${artHtml}
         <div class="cloze-prompt" style="margin:8px 0;">${promptHtml}</div>
         <input id="writeInput" class="input" type="text" spellcheck="false" autocorrect="off" autocapitalize="off" autocomplete="off" placeholder="Escribe lo que falta (ä ö ü ß)…">
@@ -859,10 +861,10 @@
       </div>
       <button id="btnChkWrite" type="button" class="btn btn-primary btn-block">Comprobar escritura</button>
       ${writeChecked ? `<div class="rating-grid mt-2">
-        <button type="button" class="rate-btn rate-1" data-rate="1"><span class="rn">1</span><span class="ri">Hoy</span></button>
-        <button type="button" class="rate-btn rate-2" data-rate="2"><span class="rn">2</span><span class="ri">1 d</span></button>
-        <button type="button" class="rate-btn rate-3" data-rate="3"><span class="rn">3</span><span class="ri">+1</span></button>
-        <button type="button" class="rate-btn rate-4" data-rate="4"><span class="rn">4</span><span class="ri">+2</span></button>
+        <button type="button" class="rate-btn rate-1" data-srs-rate="1"><span class="rn">1</span><span class="ri">Hoy</span></button>
+        <button type="button" class="rate-btn rate-2" data-srs-rate="2"><span class="rn">2</span><span class="ri">1 d</span></button>
+        <button type="button" class="rate-btn rate-3" data-srs-rate="3"><span class="rn">3</span><span class="ri">+1</span></button>
+        <button type="button" class="rate-btn rate-4" data-srs-rate="4"><span class="rn">4</span><span class="ri">+2</span></button>
       </div>` : ""}`;
     }
 
@@ -870,7 +872,7 @@
 
     const rev = document.getElementById("btnReveal");
     if (rev) rev.addEventListener("click", () => { answerRevealed = true; renderSrs(); });
-    stage.querySelectorAll("[data-rate]").forEach((b) => b.addEventListener("click", () => rateCard(Number(b.dataset.rate))));
+    stage.querySelectorAll(".rate-btn[data-srs-rate]").forEach((b) => b.addEventListener("click", () => rateCard(Number(b.dataset.srsRate))));
     const skip = document.getElementById("btnSkipBlk");
     if (skip) skip.addEventListener("click", () => { sessionQueue.shift(); currentCardId = sessionQueue[0] || null; resetCardUI(); renderSrs(); });
     stage.querySelectorAll("[data-bk]").forEach((c) => c.addEventListener("click", () => { blockPlaced.push(blockBank.splice(Number(c.dataset.bk), 1)[0]); blockChecked = null; renderSrs(); }));
