@@ -1392,10 +1392,39 @@
   window.addEventListener("online", updateNetworkPill);
   window.addEventListener("offline", updateNetworkPill);
 
+  const btnForceUpd = document.getElementById("btnForceUpdate");
+  if (btnForceUpd) {
+    btnForceUpd.addEventListener("click", async () => {
+      if (!navigator.onLine) {
+        showToast("Necesitas Wi-Fi para buscar actualizaciones");
+        return;
+      }
+      try {
+        if ("caches" in window) {
+          const keys = await caches.keys();
+          await Promise.all(keys.map((k) => caches.delete(k)));
+        }
+        if ("serviceWorker" in navigator) {
+          const regs = await navigator.serviceWorker.getRegistrations();
+          await Promise.all(regs.map((r) => r.update()));
+        }
+      } catch (_) {}
+      location.reload();
+    });
+  }
+
   if ("serviceWorker" in navigator) {
+    const hadController = !!navigator.serviceWorker.controller;
+    let reloadedForSw = false;
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (!hadController || reloadedForSw) return;
+      reloadedForSw = true;
+      location.reload();
+    });
     window.addEventListener("load", () => {
-      navigator.serviceWorker.register("./sw.js").then(() => {
-        document.getElementById("pwaStatusText").textContent = "Offline listo (v2.0) ✓ · Todo guardado en caché local.";
+      navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" }).then((reg) => {
+        reg.update().catch(() => {});
+        document.getElementById("pwaStatusText").textContent = "Versión v2.0.2 · Offline listo ✓";
       }).catch(() => {});
     });
   }

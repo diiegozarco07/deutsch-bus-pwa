@@ -1,4 +1,4 @@
-const CACHE_NAME = "deutschbus-v2.0.1";
+const CACHE_NAME = "deutschbus-v2.0.2";
 const PRECACHE_ASSETS = [
   "./",
   "./index.html",
@@ -34,23 +34,41 @@ self.addEventListener("activate", (event) => {
   );
 });
 
+// Network-first when online (so updates appear right away on Wi-Fi),
+// instant cache fallback when offline on the bus.
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
 
-  event.respondWith(
-    caches.match(event.request, { ignoreSearch: true }).then((cached) => {
-      if (cached) return cached;
-      return fetch(event.request)
-        .then((response) => {
-          if (response && response.status === 200 && response.type === "basic") {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+  const isStaticAsset = /\.(png|svg|webmanifest)$/i.test(url.pathname);
+  if (isStaticAsset) {
+    event.respondWith(
+      caches.match(event.request, { ignoreSearch: true }).then((cached) =>
+        cached || fetch(event.request).then((res) => {
+          if (res && res.status === 200 && res.type === "basic") {
+            const copy = res.clone();
+            caches.open(CACHE_NAME).then((c) => c.put(event.request, copy));
           }
-          return response;
+          return res;
         })
-        .catch(() => caches.match("./index.html"));
-    })
+      )
+    );
+    return;
+  }
+
+  event.respondWith(
+    fetch(event.request)
+      .then((res) => {
+        if (res && res.status === 200 && res.type === "basic") {
+          const copy = res.clone();
+          caches.open(CACHE_NAME).then((c) => c.put(event.request, copy));
+        }
+        return res;
+      })
+      .catch(() =>
+        caches.match(event.request, { ignoreSearch: true })
+          .then((cached) => cached || caches.match("./index.html"))
+      )
   );
 });
