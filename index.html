@@ -3,12 +3,11 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <meta name="description" content="DeutschBus: app offline-first para estudio diario de alemán A1.1→A1.2 con Flashcards SRS tipo Anki, flujo guiado de autobús, orden de bloques V2/Satzklammer, temporizador 4-3-2 y seguimiento de las 4 Ramas de Nation.">
+  <meta name="description" content="DeutschBus: curso offline-first de alemán A1.1→A1.2 con lecciones lineales desde cero, tarjetas con color de género e imágenes, sección de verbos, diccionario offline, audio TTS y grabadora de voz.">
   <meta name="theme-color" content="#0f766e">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="default">
-  <title>DeutschBus — Alemán Offline</title>
+  <title>DeutschBus — Curso Offline de Alemán</title>
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" type="image/svg+xml" href="./icons/icon.svg">
   <link rel="apple-touch-icon" href="./icons/icon-192.png">
@@ -20,233 +19,293 @@
       <div class="brand-mark" aria-hidden="true">DE</div>
       <div>
         <div class="brand-title">DeutschBus</div>
-        <div class="brand-sub"><span id="weekLabel">Semana 1</span> · A1.1 → A1.2</div>
+        <div class="brand-sub">Unidad 1 · A1.1 → A1.2</div>
       </div>
     </div>
     <div class="topbar-actions">
-      <span id="netStatus" class="net-pill" title="Estado de conexión">Offline listo</span>
-      <button id="themeToggle" class="icon-btn" type="button" aria-label="Cambiar tema claro u oscuro" title="Cambiar tema">
-        <svg id="themeIcon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <span id="netStatus" class="net-pill">Cache OK</span>
+      <button id="themeToggle" class="icon-btn" type="button" aria-label="Cambiar tema claro u oscuro">
+        <svg id="themeIcon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
         </svg>
       </button>
     </div>
   </header>
 
+  <!-- Live auto-tracking activity timer bar -->
+  <div class="live-bar" id="liveBar">
+    <div class="live-left">
+      <span class="live-dot" id="liveDot"></span>
+      <span class="live-cat" id="liveCatLabel">Input · Curso</span>
+      <span class="live-time" id="liveTimeDigits">00:00</span>
+    </div>
+    <button type="button" class="live-btn" id="btnLivePause">⏸ Pausar</button>
+  </div>
+
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <main class="app-main">
-    <!-- Install Banner (Android Chrome beforeinstallprompt) -->
     <div id="installBanner" class="install-banner">
-      <div><strong>Instala DeutschBus</strong> en tu pantalla de inicio para abrirla como app 100% offline.</div>
+      <div><strong>Instala DeutschBus</strong> en Android para abrirla sin internet.</div>
       <button id="btnInstallTop" class="btn btn-primary btn-sm" type="button">Instalar</button>
     </div>
 
-    <!-- VIEW 1: HOY (Guided flow) -->
-    <section id="view-today" class="view active" aria-labelledby="todayHeading">
-      <h1 id="todayHeading" class="sr-only">Sesión guiada de hoy</h1>
-
-      <div id="dayStrip" class="day-strip" role="tablist" aria-label="Días de la semana"></div>
-
-      <div id="todayHome"></div>
-      <div id="sessionPlayer" style="display:none;"></div>
+    <!-- VIEW 1: CURSO (Lineal + Guía Base desde cero) -->
+    <section id="view-course" class="view active">
+      <div id="courseHome"></div>
+      <div id="lessonPlayer" style="display:none;"></div>
+      <div id="foundationsView" style="display:none;"></div>
     </section>
 
-    <!-- VIEW 2: SRS (Anki + Ordenar bloques + Escribir) -->
-    <section id="view-srs" class="view" aria-labelledby="srsHeading">
+    <!-- VIEW 2: SRS (Color de género + SVG + Audio TTS + 3 modos) -->
+    <section id="view-srs" class="view">
       <div class="row" style="justify-content:space-between; align-items:flex-end;">
         <div>
-          <h1 id="srsHeading" class="page-title">Tarjetas SRS</h1>
-          <p class="page-lead mb-0">Intervalos 1 → 3 → 7 → 14 → 30 → 60 → 120 días.</p>
+          <h1 class="page-title">Tarjetas SRS</h1>
+          <p class="page-lead mb-0">
+            <span class="g-badge der">der</span>
+            <span class="g-badge die">die</span>
+            <span class="g-badge das">das</span>
+            · imagen y voz
+          </p>
         </div>
-        <button id="btnNewCard" class="btn btn-soft btn-sm" type="button" style="white-space:nowrap; flex-shrink:0;">+ Nueva</button>
+        <button id="btnNewCard" class="btn btn-soft btn-sm" type="button">+ Nueva</button>
       </div>
 
-      <div class="seg mt-3" id="srsModeSeg" role="tablist" aria-label="Modo de estudio SRS">
-        <button type="button" data-mode="anki" class="active">Cloze (Anki)</button>
+      <div class="seg mt-3" id="srsModeSeg">
+        <button type="button" data-mode="anki" class="active">Cloze</button>
         <button type="button" data-mode="blocks">Bloques V2</button>
         <button type="button" data-mode="write">Escribir</button>
       </div>
 
-      <div class="row-wrap" style="margin-bottom:12px;" id="srsFilterRow">
-        <button type="button" class="phase-pill active" data-filter="due">Pendientes / Nuevas</button>
+      <div class="pill-row" id="srsFilterRow">
+        <button type="button" class="phase-pill active" data-filter="due">Pendientes</button>
         <button type="button" class="phase-pill" data-filter="hard">Difíciles (1–2)</button>
+        <button type="button" class="phase-pill der" data-filter="der">der</button>
+        <button type="button" class="phase-pill die" data-filter="die">die</button>
+        <button type="button" class="phase-pill das" data-filter="das">das</button>
         <button type="button" class="phase-pill" data-filter="all">Todas</button>
       </div>
 
       <div id="srsStage"></div>
     </section>
 
-    <!-- VIEW 3: FLUIDEZ (4-3-2 Timer & Pushed Output) -->
-    <section id="view-fluency" class="view" aria-labelledby="fluencyHeading">
-      <h1 id="fluencyHeading" class="page-title">Fluidez y Output</h1>
-      <p class="page-lead">Alterna <em>Pushed Output</em> (L/Mi/V) y técnica <strong>4-3-2</strong> (M/J/S).</p>
-
-      <div class="seg" id="fluencySeg">
-        <button type="button" data-ftab="timer" class="active">Temporizador 4-3-2</button>
-        <button type="button" data-ftab="output">Monólogo escrito</button>
-      </div>
-
-      <div id="fluencyTimerPane" class="card">
-        <div class="phase-pills" style="justify-content:center;">
-          <span class="phase-pill active" id="pPill0">Ronda 1 · 4 min</span>
-          <span class="phase-pill" id="pPill1">Ronda 2 · 3 min</span>
-          <span class="phase-pill" id="pPill2">Ronda 3 · 2 min</span>
-        </div>
-
-        <label class="field-label" for="timerPromptInput" style="margin-top:0;">Tema de hoy (solo material conocido)</label>
-        <input id="timerPromptInput" class="input" type="text" value="Mi rutina y mi tiempo libre">
-
-        <div class="timer-shell">
-          <div class="timer-ring-wrap">
-            <svg viewBox="0 0 210 210" aria-hidden="true">
-              <circle cx="105" cy="105" r="92" fill="none" stroke="var(--bg-subtle)" stroke-width="11"/>
-              <circle id="timerRing" cx="105" cy="105" r="92" fill="none" stroke="var(--accent)" stroke-width="11" stroke-linecap="round" stroke-dasharray="578" stroke-dashoffset="0"/>
-            </svg>
-            <div class="timer-center">
-              <div id="timerDigits" class="timer-digits">04:00</div>
-              <div id="timerPhaseLbl" class="timer-phase">Ronda 1 de 3</div>
-            </div>
-          </div>
-
-          <div class="row" style="width:100%;">
-            <button id="btnTimerToggle" class="btn btn-primary flex-1" type="button">Iniciar</button>
-            <button id="btnTimerNext" class="btn btn-outline" type="button">Siguiente</button>
-            <button id="btnTimerReset" class="btn btn-outline" type="button">Reset</button>
-          </div>
-          <p class="muted mt-2 mb-0" style="text-align:center;">Aviso suave con vibración/sonido al terminar cada ronda. Al cerrar las 3 rondas se suma +9 min a <strong>Fluidez</strong>.</p>
+    <!-- VIEW 3: VERBOS SUELTOS -->
+    <section id="view-verbs" class="view">
+      <div class="row" style="justify-content:space-between; align-items:flex-end;">
+        <div>
+          <h1 class="page-title">Verbos</h1>
+          <p class="page-lead mb-0">Conjugación, Präteritum, Perfekt (haben/sein) y audio.</p>
         </div>
       </div>
 
-      <div id="fluencyOutputPane" style="display:none;">
-        <div class="card">
-          <div class="card-tags">
-            <span class="tag amber">Pushed Output</span>
-            <span id="outputWordCount" class="muted">0 palabras</span>
-          </div>
-          <p id="outputTopic" style="font-weight:700; margin:10px 0 8px; font-size:0.95rem;"></p>
-          <div id="outputChecklist"></div>
-          <label class="field-label" for="outputTextarea">Anota 3–5 frases (para auditar después)</label>
-          <textarea id="outputTextarea" class="textarea" spellcheck="false" autocorrect="off" autocapitalize="off" autocomplete="off" placeholder="Heute arbeite ich ...&#10;Bei meiner Arbeit ...&#10;In meiner Freizeit ..."></textarea>
-          <div class="de-bar" data-target="outputTextarea">
-            <span class="lbl">DE:</span>
-            <button type="button" class="de-key" data-ch="ä">ä</button>
-            <button type="button" class="de-key" data-ch="ö">ö</button>
-            <button type="button" class="de-key" data-ch="ü">ü</button>
-            <button type="button" class="de-key" data-ch="Ä">Ä</button>
-            <button type="button" class="de-key" data-ch="Ö">Ö</button>
-            <button type="button" class="de-key" data-ch="Ü">Ü</button>
-            <button type="button" class="de-key" data-ch="ß">ß</button>
-          </div>
-          <div class="row mt-3">
-            <button id="btnSaveOutput" class="btn btn-primary flex-1" type="button">Guardar entrada (+10 min)</button>
-          </div>
-        </div>
-
-        <div class="section-label"><span>Historial guardado offline</span></div>
-        <div id="outputLogList"></div>
+      <div class="seg mt-3" id="verbsModeSeg">
+        <button type="button" data-vtab="list" class="active">Tabla (26)</button>
+        <button type="button" data-vtab="quiz">Quiz conjugar</button>
       </div>
+
+      <div id="verbsListPane">
+        <div class="pill-row" id="verbsFilterRow">
+          <button type="button" class="phase-pill active" data-vgroup="all">Todos</button>
+          <button type="button" class="phase-pill" data-vgroup="regular">Regulares</button>
+          <button type="button" class="phase-pill" data-vgroup="irregular">Irregulares</button>
+          <button type="button" class="phase-pill" data-vgroup="separable">Separables</button>
+          <button type="button" class="phase-pill" data-vgroup="modal">Modales</button>
+          <button type="button" class="phase-pill" data-vgroup="aux">sein / haben</button>
+        </div>
+        <div id="verbsList"></div>
+      </div>
+
+      <div id="verbsQuizPane" style="display:none;"></div>
     </section>
 
-    <!-- VIEW 4: PROGRESO & SYNC -->
-    <section id="view-progress" class="view" aria-labelledby="progressHeading">
-      <h1 id="progressHeading" class="page-title">Progreso y Sync</h1>
-      <p class="page-lead">4 Ramas de Paul Nation (meta: 195 min × 4 = 780 min / sem).</p>
+    <!-- VIEW 4: DICCIONARIO OFFLINE -->
+    <section id="view-dict" class="view">
+      <h1 class="page-title">Diccionario</h1>
+      <p class="page-lead mb-0">Búsqueda instantánea alemán ↔ español (100% offline).</p>
 
-      <div class="card">
-        <div class="row" style="justify-content:space-between; margin-bottom:10px;">
-          <strong>Minutos semanales</strong>
-          <span id="totalMinutesLbl" class="tag teal">0 / 780 min</span>
-        </div>
-        <div id="ramasContainer"></div>
+      <input id="dictSearch" class="input mt-2" type="search" spellcheck="false" autocapitalize="off" placeholder="Buscar palabra en alemán o español…">
+      <div class="pill-row mt-2" id="dictFilterRow">
+        <button type="button" class="phase-pill active" data-dcat="all">Todos</button>
+        <button type="button" class="phase-pill der" data-dcat="der">der (azul)</button>
+        <button type="button" class="phase-pill die" data-dcat="die">die (rosa)</button>
+        <button type="button" class="phase-pill das" data-dcat="das">das (gris)</button>
+        <button type="button" class="phase-pill" data-dcat="verb">Verbos</button>
+        <button type="button" class="phase-pill" data-dcat="prep">Prep.</button>
+        <button type="button" class="phase-pill" data-dcat="conn">Conect.</button>
+      </div>
+      <div id="dictCount" class="muted" style="margin-bottom:6px;"></div>
+      <div id="dictList"></div>
+    </section>
+
+    <!-- VIEW 5: MÁS (Tiempo real, Grabadora de Audios, 4-3-2, Sync) -->
+    <section id="view-more" class="view">
+      <h1 class="page-title">Práctica y Progreso</h1>
+      <p class="page-lead">Tiempo real automático, audios de voz, 4-3-2 y respaldo.</p>
+
+      <div class="seg" id="moreSeg">
+        <button type="button" data-mtab="time" class="active">Tiempo</button>
+        <button type="button" data-mtab="audio">Audios</button>
+        <button type="button" data-mtab="fluency">4-3-2</button>
+        <button type="button" data-mtab="sync">Sync</button>
       </div>
 
-      <div class="card">
-        <div class="row" style="justify-content:space-between;">
-          <strong>Distribución SRS (etapas 0–7)</strong>
-          <span id="srsTotalBadge" class="muted">15 tarjetas</span>
+      <!-- Subtab: Tiempo real -->
+      <div id="morePane-time">
+        <div class="card">
+          <div class="row" style="justify-content:space-between; margin-bottom:10px;">
+            <strong>4 Ramas de Paul Nation (tiempo real)</strong>
+            <span id="totalTimeBadge" class="tag teal">0 min</span>
+          </div>
+          <div id="ramasContainer"></div>
+          <p class="muted mb-0">El cronómetro superior corre automáticamente según la sección abierta y se pausa si sales de la app.</p>
         </div>
-        <div id="stageChart" class="stage-bars"></div>
-        <p class="muted mt-2 mb-0" style="text-align:center;">0=Nueva · 1=1d · 2=3d · 3=7d · 4=14d · 5=30d · 6=60d · 7=120d</p>
+
+        <div class="card">
+          <div class="row" style="justify-content:space-between;">
+            <strong>Etapas SRS (0–7)</strong>
+            <span id="srsTotalBadge" class="muted">0 tarjetas</span>
+          </div>
+          <div id="stageChart" class="stage-bars"></div>
+          <p class="muted mb-0" style="text-align:center;">0=Nueva · 1=1d · 2=3d · 3=7d · 4=14d · 5=30d · 6=60d · 7=120d</p>
+        </div>
+
+        <div class="card">
+          <strong style="display:block; margin-bottom:4px;">Audio alemán offline (Android)</strong>
+          <p class="muted mb-0">Si no se oye <strong>🔊</strong> sin internet: ve a <em>Ajustes → Sistema → Idiomas → Texto a voz (Google) → Instalar datos de voz → Alemán (Alemania)</em>.</p>
+        </div>
       </div>
 
-      <div class="card">
-        <strong style="display:block; margin-bottom:4px;">Sincronización y respaldo (1 sola fuente)</strong>
-        <p class="muted" style="margin-top:0;">Exporta tu avance cuando tengas Wi-Fi para actualizar <code>Progreso_Aleman.md</code> y <code>Flashcards_SRS.xlsx</code>, o importa el JSON de la Semana 2.</p>
-        <div class="row-wrap">
-          <button id="btnExportTxt" class="btn btn-primary btn-sm flex-1" type="button">Copiar resumen .txt</button>
-          <button id="btnExportJson" class="btn btn-soft btn-sm flex-1" type="button">Respaldo .json</button>
+      <!-- Subtab: Grabadora y Vault de Audios -->
+      <div id="morePane-audio" style="display:none;">
+        <div class="card">
+          <div class="card-tags">
+            <span class="tag amber">Bóveda offline (IndexedDB)</span>
+            <span id="audioCountBadge" class="muted">0 grabaciones</span>
+          </div>
+          <p class="muted mt-2" style="margin-bottom:6px;">Graba tu pronunciación en el autobús o sube un audio existente. Al volver a Wi-Fi puedes <strong>descargarlo o compartirlo</strong> para revisión.</p>
+          <label class="field-label" for="recTagInput">Etiqueta / Lección</label>
+          <input id="recTagInput" class="input" type="text" placeholder="Ej. Lección 1 · Presentación">
+
+          <div class="rec-box">
+            <div class="muted" id="recStatusLbl">Listo para grabar</div>
+            <div class="rec-timer" id="recTimer">00:00</div>
+            <div class="row" style="justify-content:center;">
+              <button id="btnRecToggle" class="btn btn-primary flex-1" type="button">● Grabar voz</button>
+              <button id="btnUploadAudio" class="btn btn-outline" type="button">Subir</button>
+              <input id="audioFileInput" type="file" accept="audio/*" class="sr-only">
+            </div>
+          </div>
         </div>
-        <div class="row-wrap mt-2">
-          <button id="btnExportCsv" class="btn btn-outline btn-sm flex-1" type="button">CSV Anki/Excel</button>
-          <button id="btnImportJson" class="btn btn-outline btn-sm flex-1" type="button">Importar .json</button>
-          <input id="importFileInput" type="file" accept=".json,application/json" class="sr-only">
-        </div>
-        <div id="exportPreview" class="code-preview" style="display:none;"></div>
+        <div class="section-label"><span>Mis grabaciones guardadas</span></div>
+        <div id="audioList"></div>
       </div>
 
-      <div class="card">
-        <strong style="display:block; margin-bottom:4px;">App offline y mantenimiento</strong>
-        <p class="muted" style="margin-top:0;" id="pwaStatusText">Service Worker activo para uso sin internet.</p>
-        <div class="row-wrap">
-          <button id="btnInstallSettings" class="btn btn-soft btn-sm flex-1" type="button" style="display:none;">Instalar app</button>
-          <button id="btnResetAll" class="btn btn-danger-soft btn-sm flex-1" type="button">Reiniciar avance</button>
+      <!-- Subtab: 4-3-2 -->
+      <div id="morePane-fluency" style="display:none;">
+        <div class="card">
+          <div class="pill-row" style="justify-content:center;">
+            <span class="phase-pill active" id="pPill0">4 min</span>
+            <span class="phase-pill" id="pPill1">3 min</span>
+            <span class="phase-pill" id="pPill2">2 min</span>
+          </div>
+          <label class="field-label" for="timerPromptInput" style="margin-top:0;">Tema (solo material conocido)</label>
+          <input id="timerPromptInput" class="input" type="text" value="Mi rutina diaria y planes de fin de semana">
+          <div class="timer-shell">
+            <div class="timer-ring-wrap">
+              <svg viewBox="0 0 210 210" aria-hidden="true">
+                <circle cx="105" cy="105" r="92" fill="none" stroke="var(--bg-subtle)" stroke-width="11"/>
+                <circle id="timerRing" cx="105" cy="105" r="92" fill="none" stroke="var(--accent)" stroke-width="11" stroke-linecap="round" stroke-dasharray="578" stroke-dashoffset="0"/>
+              </svg>
+              <div class="timer-center">
+                <div id="timerDigits" class="timer-digits">04:00</div>
+                <div id="timerPhaseLbl" class="timer-phase">Ronda 1 de 3</div>
+              </div>
+            </div>
+            <div class="row" style="width:100%;">
+              <button id="btnTimerToggle" class="btn btn-primary flex-1" type="button">Iniciar</button>
+              <button id="btnTimerNext" class="btn btn-outline" type="button">Sig.</button>
+              <button id="btnTimerReset" class="btn btn-outline" type="button">Reset</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Subtab: Sync -->
+      <div id="morePane-sync" style="display:none;">
+        <div class="card">
+          <strong style="display:block; margin-bottom:4px;">Exportar e importar progreso</strong>
+          <p class="muted" style="margin-top:0;">Incluye el tiempo real en segundos de cada rama, etapas SRS y tus tarjetas personalizadas.</p>
+          <div class="row-wrap">
+            <button id="btnExportTxt" class="btn btn-primary btn-sm flex-1" type="button">Copiar resumen .txt</button>
+            <button id="btnExportJson" class="btn btn-soft btn-sm flex-1" type="button">Respaldo .json</button>
+          </div>
+          <div class="row-wrap mt-2">
+            <button id="btnExportCsv" class="btn btn-outline btn-sm flex-1" type="button">CSV Anki/Excel</button>
+            <button id="btnImportJson" class="btn btn-outline btn-sm flex-1" type="button">Importar .json</button>
+            <input id="importFileInput" type="file" accept=".json,application/json" class="sr-only">
+          </div>
+          <div id="exportPreview" class="code-preview" style="display:none;"></div>
+        </div>
+        <div class="card">
+          <strong style="display:block; margin-bottom:4px;">Estado de la app</strong>
+          <p class="muted" id="pwaStatusText" style="margin-top:0;">Service Worker v2.0 activo.</p>
+          <div class="row-wrap">
+            <button id="btnInstallSettings" class="btn btn-soft btn-sm flex-1" type="button" style="display:none;">Instalar app</button>
+            <button id="btnResetAll" class="btn btn-danger-soft btn-sm flex-1" type="button">Reiniciar avance</button>
+          </div>
         </div>
       </div>
     </section>
   </main>
 
-  <!-- Bottom Navigation -->
+  <!-- 5-Tab Bottom Navigation -->
   <nav class="bottom-nav" aria-label="Navegación principal">
-    <button type="button" class="nav-btn active" data-view="today">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/>
-      </svg>
-      <span>Hoy</span>
+    <button type="button" class="nav-btn active" data-view="course">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+      <span>Curso</span>
     </button>
     <button type="button" class="nav-btn" data-view="srs">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <rect x="3" y="5" width="18" height="14" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/>
-      </svg>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
       <span>SRS</span>
       <span id="navDueBadge" class="nav-dot" style="display:none;">0</span>
     </button>
-    <button type="button" class="nav-btn" data-view="fluency">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/>
-      </svg>
-      <span>Fluidez</span>
+    <button type="button" class="nav-btn" data-view="verbs">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+      <span>Verbos</span>
     </button>
-    <button type="button" class="nav-btn" data-view="progress">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/>
-      </svg>
-      <span>Progreso</span>
+    <button type="button" class="nav-btn" data-view="dict">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+      <span>Diccio</span>
+    </button>
+    <button type="button" class="nav-btn" data-view="more">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+      <span>Más</span>
     </button>
   </nav>
 
   <!-- Modal: Add new card -->
-  <div id="newCardModal" class="modal-bg" role="dialog" aria-modal="true" aria-labelledby="newCardTitle">
+  <div id="newCardModal" class="modal-bg" role="dialog" aria-modal="true">
     <div class="modal">
-      <h3 id="newCardTitle">Agregar tarjeta (captura de video)</h3>
-      <p class="muted" style="margin-top:0;">Incluye artículo + plural o verbo con auxiliar/preposición.</p>
-      <label class="field-label" for="ncType">Tipo</label>
-      <select id="ncType" class="input">
-        <option value="Sustantivo">Sustantivo</option>
-        <option value="Verbo">Verbo</option>
-        <option value="Estructura">Estructura / Conector</option>
-        <option value="Frase">Frase útil</option>
+      <h3>Nueva tarjeta</h3>
+      <label class="field-label" for="ncGender">Género / Categoría (asigna color automático)</label>
+      <select id="ncGender" class="input">
+        <option value="der">der — Masculino (Azul)</option>
+        <option value="die">die — Femenino (Rosa)</option>
+        <option value="das">das — Neutro (Gris)</option>
+        <option value="verb">Verbo</option>
+        <option value="grammar">Estructura / Frase</option>
       </select>
       <label class="field-label" for="ncPrompt">Frente (usa ___ para el hueco)</label>
-      <input id="ncPrompt" class="input" type="text" spellcheck="false" autocapitalize="off" placeholder="Ej. Ich fahre mit dem ___ zur Arbeit.">
-      <label class="field-label" for="ncAnswer">Reverso / Respuesta</label>
-      <input id="ncAnswer" class="input" type="text" spellcheck="false" autocapitalize="off" placeholder="Ej. der Bus, -se (mit dem Bus)">
-      <label class="field-label" for="ncWrite">Palabra clave para modo Escribir (opcional)</label>
-      <input id="ncWrite" class="input" type="text" spellcheck="false" autocapitalize="off" placeholder="Ej. Bus">
-      <label class="field-label" for="ncMorph">Pista morfológica / valencia</label>
-      <input id="ncMorph" class="input" type="text" placeholder="Ej. mit + Dativ · masc. → dem">
-      <label class="field-label" for="ncExample">Oración ejemplo (i+1)</label>
-      <input id="ncExample" class="input" type="text" spellcheck="false" autocapitalize="off" placeholder="Ej. Jeden Morgen fahre ich mit dem Bus.">
+      <input id="ncPrompt" class="input" type="text" spellcheck="false" autocapitalize="off" placeholder="Ej. Ich trinke einen ___.">
+      <label class="field-label" for="ncAnswer">Reverso (artículo + sustantivo + plural)</label>
+      <input id="ncAnswer" class="input" type="text" spellcheck="false" autocapitalize="off" placeholder="Ej. der Tee, -s (el té)">
+      <label class="field-label" for="ncWrite">Palabra clave para Escribir</label>
+      <input id="ncWrite" class="input" type="text" spellcheck="false" autocapitalize="off" placeholder="Ej. Tee">
+      <label class="field-label" for="ncMorph">Pista morfológica / caso</label>
+      <input id="ncMorph" class="input" type="text" placeholder="Ej. Akk. masc. → einen Tee">
+      <label class="field-label" for="ncExample">Ejemplo</label>
+      <input id="ncExample" class="input" type="text" spellcheck="false" autocapitalize="off" placeholder="Ej. Ich trinke morgens einen Tee.">
       <div class="de-bar" data-target="ncPrompt">
         <span class="lbl">DE:</span>
         <button type="button" class="de-key" data-ch="ä">ä</button>
@@ -259,24 +318,25 @@
       </div>
       <div class="row mt-3">
         <button id="btnCancelNewCard" class="btn btn-outline flex-1" type="button">Cancelar</button>
-        <button id="btnSubmitNewCard" class="btn btn-primary flex-1" type="button">Guardar tarjeta</button>
+        <button id="btnSubmitNewCard" class="btn btn-primary flex-1" type="button">Guardar</button>
       </div>
     </div>
   </div>
 
-  <!-- Modal: Reset confirmation -->
-  <div id="resetModal" class="modal-bg" role="dialog" aria-modal="true" aria-labelledby="resetTitle">
+  <!-- Modal: Reset -->
+  <div id="resetModal" class="modal-bg" role="dialog" aria-modal="true">
     <div class="modal">
-      <h3 id="resetTitle">¿Reiniciar todo el progreso local?</h3>
-      <p class="muted">Se borrarán las etapas SRS, minutos, notas de monólogo y tarjetas personalizadas guardadas en este navegador. Exporta un respaldo <code>.json</code> antes si quieres conservarlo.</p>
+      <h3>¿Reiniciar progreso?</h3>
+      <p class="muted">Se borrarán las etapas SRS, el tiempo real, las tarjetas creadas y el avance del curso (tus grabaciones de audio permanecen hasta que las borres manualmente).</p>
       <div class="row mt-3">
         <button id="btnCancelReset" class="btn btn-outline flex-1" type="button">Cancelar</button>
-        <button id="btnConfirmReset" class="btn btn-danger-soft flex-1" type="button">Sí, reiniciar</button>
+        <button id="btnConfirmReset" class="btn btn-danger flex-1" type="button">Reiniciar</button>
       </div>
     </div>
   </div>
 
-  <script src="./data/week01.js"></script>
+  <script src="./data/illustrations.js"></script>
+  <script src="./data/course.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

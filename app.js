@@ -1,37 +1,53 @@
-/* DeutschBus — Offline-first Android PWA logic
-   Single source of truth stored in localStorage with JSON/CSV/TXT sync. */
+/* DeutschBus v2.0 — Course-grade offline-first Android PWA
+   Features: Linear A1 course, Foundations guide, color-coded illustrated SRS,
+   standalone Verbs + conjugation quiz, offline Dictionary, TTS (de-DE 1.0x/0.7x),
+   IndexedDB MediaRecorder audio vault, real-time auto-tracking stopwatch. */
 (function () {
   "use strict";
 
-  const STORAGE_KEY = "deutschbus_state_v1";
+  const STORAGE_KEY = "deutschbus_state_v2";
+  const DB_NAME = "deutschbus_audio_db";
+  const STORE_NAME = "recordings";
   const INTERVALS = [0, 1, 3, 7, 14, 30, 60, 120];
-  const ROUND_SECONDS = [240, 180, 120]; // 4-3-2 technique
-  const RING_CIRC = 2 * Math.PI * 92; // ~578.05
+  const ROUND_SECONDS = [240, 180, 120];
+  const RING_CIRC = 2 * Math.PI * 92;
 
   const RAMAS = [
-    { key: "input", label: "1. Input (videos / lectura)", meta: 195 },
-    { key: "output", label: "2. Output (monólogo / escritura)", meta: 195 },
-    { key: "language", label: "3. Language-Focused (SRS / gram.)", meta: 195 },
-    { key: "fluency", label: "4. Fluency (4-3-2 / shadowing)", meta: 195 }
+    { key: "input", label: "1. Input (Curso / Diccio / Video)", meta: 195 },
+    { key: "output", label: "2. Output (Grabadora / Habla)", meta: 195 },
+    { key: "language", label: "3. Language-Focused (SRS / Verbos)", meta: 195 },
+    { key: "fluency", label: "4. Fluency (4-3-2 / Shadowing)", meta: 195 }
   ];
 
-  // ── Utilities ──────────────────────────────────────────────────────────
+  const course = window.DEUTSCHBUS_COURSE;
+  const ICONS = window.DEUTSCHBUS_ICONS || {};
+
+  // ── Helpers ────────────────────────────────────────────────────────────
   function todayISO() {
     const d = new Date();
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, "0");
-    const day = String(d.getDate()).padStart(2, "0");
-    return `${y}-${m}-${day}`;
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   }
 
   function addDays(iso, days) {
     const [y, m, d] = iso.split("-").map(Number);
     const dt = new Date(y, m - 1, d);
     dt.setDate(dt.getDate() + days);
-    const yy = dt.getFullYear();
-    const mm = String(dt.getMonth() + 1).padStart(2, "0");
-    const dd = String(dt.getDate()).padStart(2, "0");
-    return `${yy}-${mm}-${dd}`;
+    return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+  }
+
+  function fmtMMSS(sec) {
+    const s = Math.max(0, Math.floor(sec));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+  }
+
+  function fmtDurationHuman(sec) {
+    const s = Math.max(0, Math.floor(sec));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    if (m === 0) return `${r}s`;
+    return `${m}m ${String(r).padStart(2, "0")}s`;
   }
 
   function esc(str) {
@@ -41,12 +57,12 @@
   }
 
   function shuffle(arr) {
-    const copy = arr.slice();
-    for (let i = copy.length - 1; i > 0; i--) {
+    const a = arr.slice();
+    for (let i = a.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
-      [copy[i], copy[j]] = [copy[j], copy[i]];
+      [a[i], a[j]] = [a[j], a[i]];
     }
-    return copy;
+    return a;
   }
 
   function showToast(msg) {
@@ -65,47 +81,125 @@
       const ctx = new Ctx();
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
-      osc.type = "sine";
       osc.frequency.setValueAtTime(528, ctx.currentTime);
-      osc.frequency.exponentialRampToValueAtTime(660, ctx.currentTime + 0.18);
+      osc.frequency.exponentialRampToValueAtTime(660, ctx.currentTime + 0.16);
       gain.gain.setValueAtTime(0.001, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.12, ctx.currentTime + 0.04);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.45);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start();
-      osc.stop(ctx.currentTime + 0.48);
+      gain.gain.exponentialRampToValueAtTime(0.11, ctx.currentTime + 0.04);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.42);
+      osc.connect(gain); gain.connect(ctx.destination);
+      osc.start(); osc.stop(ctx.currentTime + 0.45);
     } catch (_) {}
   }
 
-  function nextStage(prevStage, rating) {
-    const k = Number(prevStage) || 0;
-    if (rating === 1) return 1;
-    if (rating === 2) return Math.max(1, k);
-    if (rating === 3) return Math.min(7, k + 1);
-    return Math.min(7, k + 2);
+  // ── German TTS (Web Speech API, works offline with Android de-DE pack) ─
+  let germanVoice = null;
+  function pickGermanVoice() {
+    if (!("speechSynthesis" in window)) return null;
+    const voices = window.speechSynthesis.getVoices() || [];
+    germanVoice =
+      voices.find((v) => v.lang === "de-DE" && v.localService) ||
+      voices.find((v) => v.lang === "de-DE") ||
+      voices.find((v) => v.lang && v.lang.toLowerCase().startsWith("de")) ||
+      null;
+    return germanVoice;
+  }
+  if ("speechSynthesis" in window) {
+    pickGermanVoice();
+    window.speechSynthesis.onvoiceschanged = pickGermanVoice;
   }
 
-  function detectDefaultDayId(days) {
-    const d = new Date();
-    const map = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
-    const candidate = map[d.getDay()];
-    return days.some((x) => x.id === candidate) ? candidate : days[0].id;
+  function speakDE(text, rate = 1.0) {
+    if (!("speechSynthesis" in window)) {
+      showToast("Este navegador no soporta audio TTS");
+      return;
+    }
+    try {
+      window.speechSynthesis.cancel();
+      const clean = String(text || "").replace(/\|/g, "").replace(/___/g, " ... ");
+      const u = new SpeechSynthesisUtterance(clean);
+      u.lang = "de-DE";
+      u.rate = rate;
+      const v = germanVoice || pickGermanVoice();
+      if (v) u.voice = v;
+      window.speechSynthesis.speak(u);
+    } catch (_) {
+      showToast("Instala voz alemana en Ajustes de Android");
+    }
   }
 
-  // ── State management ───────────────────────────────────────────────────
-  const pack = window.DEUTSCHBUS_PACK;
+  function speakBtnsHtml(text) {
+    const safe = esc(text);
+    return `<span class="speak-group">
+      <button type="button" class="speak-btn" data-speak="${safe}" data-rate="1.0" title="Escuchar normal">🔊</button>
+      <button type="button" class="speak-btn" data-speak="${safe}" data-rate="0.7" title="Escuchar lento">🐢</button>
+    </span>`;
+  }
 
+  document.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-speak]");
+    if (!btn) return;
+    e.stopPropagation();
+    speakDE(btn.dataset.speak, Number(btn.dataset.rate) || 1.0);
+  });
+
+  // ── IndexedDB Audio Vault ──────────────────────────────────────────────
+  function openAudioDB() {
+    return new Promise((resolve, reject) => {
+      if (!("indexedDB" in window)) return reject(new Error("Sin IndexedDB"));
+      const req = indexedDB.open(DB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(STORE_NAME)) {
+          db.createObjectStore(STORE_NAME, { keyPath: "id" });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  async function saveRecording(rec) {
+    const db = await openAudioDB();
+    return new Promise((res, rej) => {
+      const tx = db.transaction(STORE_NAME, "readwrite");
+      tx.objectStore(STORE_NAME).put(rec);
+      tx.oncomplete = () => res(rec);
+      tx.onerror = () => rej(tx.error);
+    });
+  }
+
+  async function listRecordings() {
+    try {
+      const db = await openAudioDB();
+      return await new Promise((res, rej) => {
+        const tx = db.transaction(STORE_NAME, "readonly");
+        const req = tx.objectStore(STORE_NAME).getAll();
+        req.onsuccess = () => res((req.result || []).sort((a, b) => b.createdAt - a.createdAt));
+        req.onerror = () => rej(req.error);
+      });
+    } catch (_) {
+      return [];
+    }
+  }
+
+  async function deleteRecording(id) {
+    const db = await openAudioDB();
+    return new Promise((res, rej) => {
+      const tx = db.transaction(STORE_NAME, "readwrite");
+      tx.objectStore(STORE_NAME).delete(id);
+      tx.oncomplete = () => res();
+      tx.onerror = () => rej(tx.error);
+    });
+  }
+
+  // ── State ──────────────────────────────────────────────────────────────
   function defaultState() {
     return {
       theme: "light",
-      weekId: pack.weekId,
-      selectedDay: detectDefaultDayId(pack.days),
-      srsProgress: {},   // { cardId: { stage, lastDate, nextDate, lastRating, reviews } }
-      customCards: [],   // user-added cards from videos
-      dayProgress: {},   // { dayId: { stepsDone: {0:true...}, wifiChecks:{}, videoChecks:{}, drillAnswers:{} } }
-      minutes: { input: 0, output: 0, language: 0, fluency: 0 },
-      outputLogs: [],    // [{ date, dayId, topic, text, words }]
+      srsProgress: {},     // { id: { stage, lastDate, nextDate, lastRating, reviews } }
+      customCards: [],
+      lessonProgress: {},  // { lessonId: { stepsDone: {}, drills: {}, passes: {} } }
+      seconds: { input: 0, output: 0, language: 0, fluency: 0 }, // REAL tracked seconds!
       reviewsToday: { date: todayISO(), count: 0 }
     };
   }
@@ -114,15 +208,14 @@
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (!raw) return defaultState();
-      const parsed = JSON.parse(raw);
+      const p = JSON.parse(raw);
       return {
         ...defaultState(),
-        ...parsed,
-        minutes: { input: 0, output: 0, language: 0, fluency: 0, ...(parsed.minutes || {}) },
-        srsProgress: parsed.srsProgress || {},
-        customCards: Array.isArray(parsed.customCards) ? parsed.customCards : [],
-        dayProgress: parsed.dayProgress || {},
-        outputLogs: Array.isArray(parsed.outputLogs) ? parsed.outputLogs : []
+        ...p,
+        seconds: { input: 0, output: 0, language: 0, fluency: 0, ...(p.seconds || {}) },
+        srsProgress: p.srsProgress || {},
+        customCards: Array.isArray(p.customCards) ? p.customCards : [],
+        lessonProgress: p.lessonProgress || {}
       };
     } catch (_) {
       return defaultState();
@@ -131,15 +224,11 @@
 
   let state = loadState();
   function saveState() {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    } catch (_) {
-      showToast("No se pudo guardar localmente");
-    }
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (_) {}
   }
 
   function allCards() {
-    return pack.cards.concat(state.customCards);
+    return course.cards.concat(state.customCards);
   }
 
   function getCardProg(id) {
@@ -156,109 +245,138 @@
     return `En ${diff} d`;
   }
 
-  function getDueCards(filter = "due") {
-    const cards = allCards();
-    if (filter === "all") return cards;
-    if (filter === "hard") {
-      return cards.filter((c) => {
-        const p = getCardProg(c.id);
-        return p.lastRating === 1 || p.lastRating === 2;
-      });
-    }
-    return cards.filter((c) => {
-      const st = getCardStatus(c.id);
-      return st === "NUEVA" || st === "REPASAR HOY";
-    });
+  function getLessonProg(id) {
+    if (!state.lessonProgress[id]) state.lessonProgress[id] = { stepsDone: {}, drills: {}, passes: {} };
+    return state.lessonProgress[id];
   }
 
-  function getDayProg(dayId) {
-    if (!state.dayProgress[dayId]) {
-      state.dayProgress[dayId] = { stepsDone: {}, wifiChecks: {}, videoChecks: {}, drillAnswers: {}, pmChecks: {} };
-    }
-    return state.dayProgress[dayId];
+  function nextStage(prev, rating) {
+    const k = Number(prev) || 0;
+    if (rating === 1) return 1;
+    if (rating === 2) return Math.max(1, k);
+    if (rating === 3) return Math.min(7, k + 1);
+    return Math.min(7, k + 2);
   }
 
-  function addMinutes(ramaKey, mins) {
-    state.minutes[ramaKey] = Math.max(0, (state.minutes[ramaKey] || 0) + mins);
+  // ── Real-time auto-tracking activity stopwatch ─────────────────────────
+  let currentView = "course";
+  let moreTab = "time";
+  let trackingPaused = false;
+  let activeBranchLabel = "Input · Curso";
+  let activeBranchKey = "input";
+
+  function computeActiveBranch() {
+    if (currentView === "course") {
+      if (activeLessonId && activeStepIdx === 4) return { key: "output", label: "Output · Habla" };
+      if (activeLessonId && activeStepIdx === 3) return { key: "language", label: "Language · Práctica" };
+      return { key: "input", label: "Input · Curso" };
+    }
+    if (currentView === "srs") return { key: "language", label: "Language · SRS" };
+    if (currentView === "verbs") return { key: "language", label: "Language · Verbos" };
+    if (currentView === "dict") return { key: "input", label: "Input · Diccio" };
+    if (currentView === "more") {
+      if (moreTab === "audio") return { key: "output", label: "Output · Audios" };
+      if (moreTab === "fluency") return { key: "fluency", label: "Fluency · 4-3-2" };
+      return { key: null, label: "Pausa (Progreso)" };
+    }
+    return { key: null, label: "Pausa" };
+  }
+
+  function updateLiveBar() {
+    const br = computeActiveBranch();
+    activeBranchKey = br.key;
+    activeBranchLabel = br.label;
+    const dot = document.getElementById("liveDot");
+    const cat = document.getElementById("liveCatLabel");
+    const dig = document.getElementById("liveTimeDigits");
+    const btn = document.getElementById("btnLivePause");
+
+    const running = !trackingPaused && !document.hidden && activeBranchKey !== null;
+    dot.classList.toggle("paused", !running);
+    cat.textContent = br.label;
+    dig.textContent = activeBranchKey ? fmtMMSS(state.seconds[activeBranchKey] || 0) : "--:--";
+    btn.textContent = trackingPaused ? "▶ Reanudar" : "⏸ Pausar";
+  }
+
+  setInterval(() => {
+    const br = computeActiveBranch();
+    activeBranchKey = br.key;
+    if (!trackingPaused && !document.hidden && activeBranchKey) {
+      state.seconds[activeBranchKey] = (state.seconds[activeBranchKey] || 0) + 1;
+      if (state.seconds[activeBranchKey] % 5 === 0) saveState();
+      if (currentView === "more" && moreTab === "time" && state.seconds[activeBranchKey] % 5 === 0) {
+        renderMoreTime();
+      }
+    }
+    updateLiveBar();
+  }, 1000);
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) saveState();
+    updateLiveBar();
+  });
+
+  document.getElementById("btnLivePause").addEventListener("click", () => {
+    trackingPaused = !trackingPaused;
     saveState();
-    updateHeaderAndBadges();
-    renderProgress();
-  }
-
-  function bumpReviewCount() {
-    const today = todayISO();
-    if (!state.reviewsToday || state.reviewsToday.date !== today) {
-      state.reviewsToday = { date: today, count: 0 };
-    }
-    state.reviewsToday.count++;
-  }
+    updateLiveBar();
+    showToast(trackingPaused ? "Seguimiento en pausa" : "Seguimiento reanudado");
+  });
 
   // ── Theme & Network ────────────────────────────────────────────────────
   function applyTheme() {
     document.documentElement.setAttribute("data-theme", state.theme);
     const icon = document.getElementById("themeIcon");
-    if (state.theme === "dark") {
-      icon.innerHTML = '<circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/>';
-    } else {
-      icon.innerHTML = '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>';
-    }
+    icon.innerHTML = state.theme === "dark"
+      ? '<circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/>'
+      : '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>';
   }
 
   function updateNetworkPill() {
     const pill = document.getElementById("netStatus");
-    if (navigator.onLine) {
-      pill.textContent = "Cache OK";
-      pill.classList.remove("offline");
-    } else {
-      pill.textContent = "Offline";
-      pill.classList.add("offline");
-    }
+    pill.textContent = navigator.onLine ? "Cache OK" : "Offline";
+    pill.classList.toggle("offline", !navigator.onLine);
   }
 
-  function updateHeaderAndBadges() {
-    document.getElementById("weekLabel").textContent = pack.weekLabel;
-    const dueCount = getDueCards("due").length;
-    const badge = document.getElementById("navDueBadge");
-    if (dueCount > 0) {
-      badge.textContent = dueCount > 99 ? "99+" : String(dueCount);
-      badge.style.display = "grid";
-    } else {
-      badge.style.display = "none";
-    }
+  function updateDueBadge() {
+    const due = allCards().filter((c) => {
+      const s = getCardStatus(c.id);
+      return s === "NUEVA" || s === "REPASAR HOY";
+    }).length;
+    const b = document.getElementById("navDueBadge");
+    b.style.display = due > 0 ? "grid" : "none";
+    b.textContent = due > 99 ? "99+" : String(due);
   }
 
   // ── Navigation ─────────────────────────────────────────────────────────
-  let currentView = "today";
   function switchView(view) {
     currentView = view;
     document.querySelectorAll(".view").forEach((v) => v.classList.remove("active"));
     document.getElementById("view-" + view).classList.add("active");
-    document.querySelectorAll(".nav-btn").forEach((b) => {
-      b.classList.toggle("active", b.dataset.view === view);
-    });
+    document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
     window.scrollTo({ top: 0, behavior: "smooth" });
-    if (view === "today") renderToday();
+    updateLiveBar();
+    if (view === "course") renderCourse();
     if (view === "srs") renderSrs();
-    if (view === "fluency") renderFluency();
-    if (view === "progress") renderProgress();
+    if (view === "verbs") renderVerbs();
+    if (view === "dict") renderDict();
+    if (view === "more") renderMore();
   }
 
-  // ── German character bar insertion ─────────────────────────────────────
-  let activeTextTarget = null;
+  // German char bar insertion
+  let lastTextEl = null;
   document.addEventListener("focusin", (e) => {
-    if (e.target && (e.target.tagName === "TEXTAREA" || e.target.type === "text")) {
-      activeTextTarget = e.target;
+    if (e.target && (e.target.tagName === "TEXTAREA" || e.target.type === "text" || e.target.type === "search")) {
+      lastTextEl = e.target;
     }
   });
-
   document.addEventListener("click", (e) => {
-    const keyBtn = e.target.closest(".de-key");
-    if (!keyBtn) return;
-    const bar = keyBtn.closest(".de-bar");
-    const targetId = bar ? bar.dataset.target : null;
-    const target = (targetId && document.getElementById(targetId)) || activeTextTarget;
+    const k = e.target.closest(".de-key");
+    if (!k) return;
+    const bar = k.closest(".de-bar");
+    const target = (bar && bar.dataset.target && document.getElementById(bar.dataset.target)) || lastTextEl;
     if (!target) return;
-    const ch = keyBtn.dataset.ch;
+    const ch = k.dataset.ch;
     const start = target.selectionStart ?? target.value.length;
     const end = target.selectionEnd ?? target.value.length;
     target.value = target.value.slice(0, start) + ch + target.value.slice(end);
@@ -267,319 +385,322 @@
     target.dispatchEvent(new Event("input", { bubbles: true }));
   });
 
-  // ── VIEW 1: HOY (Guided flow) ──────────────────────────────────────────
-  let activeStepIdx = null; // null = day overview, 0..4 = step player
-
-  function getDaySteps(day) {
-    return [
-      { idx: 0, title: "Checklist Wi-Fi (6:31 AM)", desc: `${day.wifiTasks.length} ítems rápidos antes de salir`, rama: null },
-      { idx: 1, title: "Regla y lectura i+1", desc: day.readingTitle, rama: "input", credit: 10 },
-      { idx: 2, title: "Ejercicios Active Recall", desc: `${day.drills.length || 0} reactivos con explicación`, rama: "language", credit: 10 },
-      { idx: 3, title: "Videos offline (3 pasadas)", desc: `${day.videos.length} recurso(s) · pausa para YT`, rama: "input", credit: 15 },
-      { idx: 4, title: day.pmMode === "timer" ? "Bloque PM: Fluidez 4-3-2" : "Bloque PM: Pushed Output", desc: day.pmTitle, rama: day.pmMode === "timer" ? "fluency" : "output", credit: 10 }
-    ];
+  // ── Gender helper ──────────────────────────────────────────────────────
+  function genderBadge(g) {
+    if (g === "der") return '<span class="g-badge der">der · azul</span>';
+    if (g === "die") return '<span class="g-badge die">die · rosa</span>';
+    if (g === "das") return '<span class="g-badge das">das · gris</span>';
+    if (g === "verb") return '<span class="g-badge verb">Verbo</span>';
+    if (g === "prep") return '<span class="g-badge prep">Preposición</span>';
+    return '<span class="g-badge grammar">Estructura</span>';
   }
 
-  function renderDayStrip() {
-    const strip = document.getElementById("dayStrip");
-    strip.innerHTML = pack.days.map((d) => {
-      const dp = getDayProg(d.id);
-      const doneCount = Object.values(dp.stepsDone).filter(Boolean).length;
-      const cls = ["day-chip", d.id === state.selectedDay ? "active" : "", doneCount >= 4 ? "done" : ""].filter(Boolean).join(" ");
-      return `<button type="button" class="${cls}" data-day="${d.id}" role="tab" aria-selected="${d.id === state.selectedDay}">
-        <div class="dw">${esc(d.short)}</div>
-        <div class="dn">${esc(d.num)}</div>
-        <div class="dot"></div>
-      </button>`;
-    }).join("");
-    strip.querySelectorAll(".day-chip").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        state.selectedDay = btn.dataset.day;
-        activeStepIdx = null;
-        saveState();
-        renderToday();
-      });
-    });
+  function genderTextClass(g) {
+    return g === "der" ? "g-der" : g === "die" ? "g-die" : g === "das" ? "g-das" : "";
   }
 
-  function renderToday() {
-    renderDayStrip();
-    const day = pack.days.find((d) => d.id === state.selectedDay) || pack.days[0];
-    const dp = getDayProg(day.id);
-    const steps = getDaySteps(day);
-    const homeEl = document.getElementById("todayHome");
-    const playerEl = document.getElementById("sessionPlayer");
+  // ── VIEW 1: CURSO (Linear Lessons + Foundations Guide) ─────────────────
+  let activeLessonId = null;
+  let activeStepIdx = 0;
+  let showingFoundations = false;
 
-    if (activeStepIdx !== null) {
-      homeEl.style.display = "none";
-      playerEl.style.display = "block";
-      renderStepPlayer(day, dp, steps, activeStepIdx);
+  function renderCourse() {
+    const home = document.getElementById("courseHome");
+    const player = document.getElementById("lessonPlayer");
+    const found = document.getElementById("foundationsView");
+
+    if (showingFoundations) {
+      home.style.display = "none";
+      player.style.display = "none";
+      found.style.display = "block";
+      renderFoundations(found);
+      return;
+    }
+    if (activeLessonId) {
+      home.style.display = "none";
+      found.style.display = "none";
+      player.style.display = "block";
+      renderLessonPlayer(player);
       return;
     }
 
-    homeEl.style.display = "block";
-    playerEl.style.display = "none";
+    player.style.display = "none";
+    found.style.display = "none";
+    home.style.display = "block";
 
-    const dueCount = getDueCards("due").length;
-    const revCount = (state.reviewsToday && state.reviewsToday.date === todayISO()) ? state.reviewsToday.count : 0;
-    const totalMin = Object.values(state.minutes).reduce((a, b) => a + b, 0);
-    const completedSteps = steps.filter((s) => dp.stepsDone[s.idx]).length;
-    const nextUndone = steps.find((s) => !dp.stepsDone[s.idx]);
+    const totalSec = Object.values(state.seconds).reduce((a, b) => a + b, 0);
+    const doneLessons = course.lessons.filter((l) => Object.values(getLessonProg(l.id).stepsDone).filter(Boolean).length >= l.steps.length).length;
+    const dueCount = allCards().filter((c) => ["NUEVA", "REPASAR HOY"].includes(getCardStatus(c.id))).length;
 
-    homeEl.innerHTML = `
+    home.innerHTML = `
       <div class="card-hero">
-        <div class="kicker">${esc(pack.dateRange)}</div>
-        <h2>${esc(day.fullTitle)}</h2>
-        <p>${esc(day.focus)}</p>
+        <div class="kicker">${esc(course.unitSubtitle)}</div>
+        <h2>${esc(course.unitTitle)}</h2>
+        <p>Sigue las lecciones en orden: cada una explica desde cero antes de pedirte practicar.</p>
         <div class="hero-stats">
-          <div class="hero-stat"><div class="val">${dueCount}</div><div class="lbl">SRS pendientes</div></div>
-          <div class="hero-stat"><div class="val">${completedSteps}/5</div><div class="lbl">Pasos hoy</div></div>
-          <div class="hero-stat"><div class="val">${totalMin}m</div><div class="lbl">Esta semana</div></div>
+          <div class="hero-stat"><div class="val">${doneLessons}/${course.lessons.length}</div><div class="lbl">Lecciones</div></div>
+          <div class="hero-stat"><div class="val">${dueCount}</div><div class="lbl">SRS hoy</div></div>
+          <div class="hero-stat"><div class="val">${Math.floor(totalSec / 60)}m</div><div class="lbl">Tiempo real</div></div>
         </div>
-        <button id="btnStartGuided" type="button" class="btn btn-hero btn-block">
-          ${completedSteps === 0 ? "Empezar sesión guiada →" : completedSteps === 5 ? "Repasar sesión completada" : `Continuar: ${esc(nextUndone.title)} →`}
+        <button id="btnOpenFoundations" type="button" class="btn btn-hero btn-block">
+          📘 Guía Base: Casos y Pronunciación
         </button>
       </div>
 
-      <div class="row mb-0" style="margin-bottom:10px;">
-        <button id="btnQuickSrs" type="button" class="btn btn-soft flex-1 btn-sm">Ir directo a SRS (${dueCount})</button>
-        <button id="btnQuickFluency" type="button" class="btn btn-outline flex-1 btn-sm">${day.pmMode === "timer" ? "Abrir 4-3-2" : "Escribir monólogo"}</button>
-      </div>
-
-      <div class="section-label">
-        <span>Flujo seguidito del día</span>
-        <span>${revCount} repasos hoy</span>
-      </div>
-      <div class="flow-list">
-        ${steps.map((s) => `
-          <button type="button" class="flow-step ${dp.stepsDone[s.idx] ? "completed" : ""}" data-step="${s.idx}">
-            <span class="step-badge">${dp.stepsDone[s.idx] ? "✓" : s.idx + 1}</span>
-            <span class="meta">
-              <div class="title">${esc(s.title)}</div>
-              <div class="desc">${esc(s.desc)}</div>
-            </span>
-            <span class="chev">›</span>
-          </button>
-        `).join("")}
-      </div>
+      <div class="section-label"><span>Ruta lineal del curso</span><span>6 lecciones</span></div>
+      ${course.lessons.map((l) => {
+        const lp = getLessonProg(l.id);
+        const dc = Object.values(lp.stepsDone).filter(Boolean).length;
+        const complete = dc >= l.steps.length;
+        return `<button type="button" class="lesson-item ${complete ? "done" : ""}" data-lesson="${l.id}">
+          <span class="lesson-num">${complete ? "✓" : l.number}</span>
+          <span class="lesson-meta">
+            <div class="lesson-title">${esc(l.title)}</div>
+            <div class="lesson-sub">${esc(l.subtitle)}</div>
+            <div class="lesson-prog">${dc}/${l.steps.length} pasos · ${esc(l.duration)}</div>
+          </span>
+          <span style="color:var(--ink-muted); font-size:1.2rem;">›</span>
+        </button>`;
+      }).join("")}
     `;
 
-    document.getElementById("btnStartGuided").addEventListener("click", () => {
-      activeStepIdx = nextUndone ? nextUndone.idx : 0;
-      renderToday();
+    document.getElementById("btnOpenFoundations").addEventListener("click", () => {
+      showingFoundations = true;
+      renderCourse();
     });
-    document.getElementById("btnQuickSrs").addEventListener("click", () => switchView("srs"));
-    document.getElementById("btnQuickFluency").addEventListener("click", () => {
-      switchView("fluency");
-      selectFluencyTab(day.pmMode === "timer" ? "timer" : "output");
-    });
-    homeEl.querySelectorAll(".flow-step").forEach((b) => {
-      b.addEventListener("click", () => {
-        activeStepIdx = Number(b.dataset.step);
-        renderToday();
+    home.querySelectorAll("[data-lesson]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        activeLessonId = btn.dataset.lesson;
+        const lp = getLessonProg(activeLessonId);
+        const lesson = course.lessons.find((x) => x.id === activeLessonId);
+        const firstUndone = lesson.steps.findIndex((_, i) => !lp.stepsDone[i]);
+        activeStepIdx = firstUndone >= 0 ? firstUndone : 0;
+        renderCourse();
+        updateLiveBar();
       });
     });
   }
 
-  function renderStepPlayer(day, dp, steps, idx) {
-    const playerEl = document.getElementById("sessionPlayer");
-    const step = steps[idx];
-    const pct = Math.round(((idx + 1) / steps.length) * 100);
-    let bodyHtml = "";
-
-    if (idx === 0) {
-      bodyHtml = `
+  function renderFoundations(el) {
+    el.innerHTML = `
+      <div class="session-bar">
+        <button id="btnBackCourseFromFound" type="button" class="btn btn-outline btn-sm">← Curso</button>
+        <strong style="font-size:0.9rem;">Guía Base desde cero</strong>
+      </div>
+      <div class="card">
+        <p class="muted mb-0">Consulta esta guía siempre que veas <strong>Nominativ, Akkusativ, Dativ</strong> o una preposición nueva (<code>aus, in, bei, mit</code>). No necesitas haberlos estudiado antes.</p>
+      </div>
+      ${course.foundations.map((f) => `
         <div class="card">
-          <div class="card-tags"><span class="tag teal">6:31–7:01 AM · Wi-Fi</span></div>
-          <h3 style="margin:10px 0 8px; font-size:1.1rem;">Preparación antes del autobús</h3>
-          ${day.wifiTasks.map((t, i) => {
-            const checked = !!dp.wifiChecks[i];
-            return `<label class="check-item ${checked ? "checked" : ""}">
-              <input type="checkbox" data-wifi="${i}" ${checked ? "checked" : ""}>
-              <span>${esc(t)}</span>
+          <h3 style="margin:0 0 5px; font-size:1rem;">${esc(f.title)}</h3>
+          <p style="margin:0 0 8px; font-size:0.86rem; color:var(--ink-soft);">${esc(f.summary)}</p>
+          <div class="clean-table-wrap">
+            <table class="clean-table">
+              <thead><tr>${f.tableHeaders.map((h) => `<th>${esc(h)}</th>`).join("")}</tr></thead>
+              <tbody>
+                ${f.rows.map((r) => `<tr>${r.map((cell, ci) => {
+                  let cls = "";
+                  if (cell.includes("Azul") || cell === "der") cls = "g-der";
+                  if (cell.includes("Rosa") || cell === "die") cls = "g-die";
+                  if (cell.includes("Gris") || cell === "das") cls = "g-das";
+                  return `<td class="${cls}">${ci === 0 ? `<strong>${esc(cell)}</strong>` : esc(cell)}</td>`;
+                }).join("")}</tr>`).join("")}
+              </tbody>
+            </table>
+          </div>
+          <p class="muted mt-2 mb-0"><strong>Nota:</strong> ${esc(f.note)}</p>
+          ${f.id === "pronunciation" ? `<div class="row-wrap mt-2">${["Äpfel", "Wörter", "München", "weiß", "Straße", "Deutschland", "Schule", "wohnen"].map((w) => `<button type="button" class="speak-btn" data-speak="${w}" data-rate="0.8">🔊 ${w}</button>`).join("")}</div>` : ""}
+        </div>
+      `).join("")}
+    `;
+    document.getElementById("btnBackCourseFromFound").addEventListener("click", () => {
+      showingFoundations = false;
+      renderCourse();
+    });
+  }
+
+  function renderLessonPlayer(el) {
+    const lesson = course.lessons.find((l) => l.id === activeLessonId);
+    const lp = getLessonProg(lesson.id);
+    const step = lesson.steps[activeStepIdx];
+    const pct = Math.round(((activeStepIdx + 1) / lesson.steps.length) * 100);
+    let content = "";
+
+    if (step.kind === "explain") {
+      content = `
+        <div class="card">
+          <div class="card-tags"><span class="tag teal">Lección ${lesson.number}</span><span class="tag">${esc(lesson.duration)}</span></div>
+          <h2 style="margin:10px 0 6px; font-size:1.15rem;">${esc(step.heading)}</h2>
+          <p style="margin:0 0 8px; font-size:0.9rem; color:var(--ink-soft);">${esc(step.intro)}</p>
+          <div class="rule-formula">${step.formula}</div>
+          <ul class="explain-list">${step.points.map((p) => `<li>${esc(p)}</li>`).join("")}</ul>
+          ${step.table ? `
+            <div class="clean-table-wrap">
+              <table class="clean-table">
+                <thead><tr>${step.table.headers.map((h) => `<th>${esc(h)}</th>`).join("")}</tr></thead>
+                <tbody>${step.table.rows.map((r) => `<tr>${r.map((c) => {
+                  const cls = c.includes("der (azul)") ? "g-der" : c.includes("die (rosa)") ? "g-die" : c.includes("das (gris)") ? "g-das" : "";
+                  return `<td class="${cls}">${esc(c)}</td>`;
+                }).join("")}</tr>`).join("")}</tbody>
+              </table>
+            </div>` : ""}
+        </div>
+      `;
+    } else if (step.kind === "listen") {
+      content = `
+        <div class="card">
+          <h2 style="margin:0 0 6px; font-size:1.1rem;">${esc(step.heading)}</h2>
+          <p style="margin:0 0 10px; font-size:0.86rem; color:var(--ink-soft);">${esc(step.intro)}</p>
+          ${step.dialogue.map((line) => `
+            <div class="dialogue-line">
+              <div>
+                <div class="dl-spk">${esc(line.speaker)}</div>
+                <div class="dl-de">${esc(line.de)}</div>
+                <div class="dl-es">${esc(line.es)}</div>
+              </div>
+              ${speakBtnsHtml(line.de)}
+            </div>
+          `).join("")}
+          <div class="video-card">
+            <div><div class="v-title">${esc(step.video.title)}</div><div class="v-sub">${esc(step.video.meta)}</div></div>
+            <a class="video-link" href="${esc(step.video.url)}" target="_blank" rel="noopener">Abrir ↗</a>
+          </div>
+          ${step.passes.map((ps, pi) => {
+            const chk = !!lp.passes[activeStepIdx + "_" + pi];
+            return `<label class="check-item ${chk ? "checked" : ""}">
+              <input type="checkbox" data-lpass="${pi}" ${chk ? "checked" : ""}>
+              <span>${esc(ps)}</span>
             </label>`;
           }).join("")}
-          <p class="muted mt-2 mb-0">Tarjetas clave hoy: <strong>${esc(day.recommendedCards.join(", "))}</strong></p>
-          <button id="btnGoDaySrs" type="button" class="btn btn-soft btn-block mt-3">Repasar tarjetas SRS ahora →</button>
         </div>
       `;
-    } else if (idx === 1) {
-      bodyHtml = `
+    } else if (step.kind === "vocab") {
+      const cards = step.cardIds.map((id) => course.cards.find((c) => c.id === id)).filter(Boolean);
+      const verbs = step.verbIds.map((id) => course.verbs.find((v) => v.id === id)).filter(Boolean);
+      content = `
         <div class="card">
-          <div class="card-tags"><span class="tag teal">Mini-guía</span><span class="tag">Input i+1</span></div>
-          <h3 style="margin:10px 0 4px; font-size:1.1rem;">${esc(day.ruleTitle)}</h3>
-          <div class="rule-formula">${day.ruleFormula}</div>
-          <p class="muted" style="font-size:0.86rem; color:var(--ink-soft); margin:6px 0 0;">${esc(day.ruleBody)}</p>
-        </div>
-        <div class="card">
-          <div class="card-tags"><span class="tag info">Lectura graduada</span></div>
-          <h3 style="margin:10px 0 8px; font-size:1.05rem;">${esc(day.readingTitle)}</h3>
-          <div class="reading-box">${esc(day.readingText)}</div>
-          <table class="vocab-table">
-            <thead><tr><th>Término</th><th>Forma / Plural</th><th>Pista</th></tr></thead>
-            <tbody>
-              ${day.vocab.map(([a, b, c]) => `<tr><td class="vocab-term">${esc(a)}</td><td>${esc(b)}</td><td class="muted">${esc(c)}</td></tr>`).join("")}
-            </tbody>
-          </table>
+          <h2 style="margin:0 0 6px; font-size:1.1rem;">${esc(step.heading)}</h2>
+          <p class="muted" style="margin-top:0;">${esc(step.intro)}</p>
+          ${cards.map((c) => `
+            <div class="dict-item d-${esc(c.gender)}">
+              ${ICONS[c.img] ? `<div class="dict-thumb">${ICONS[c.img]}</div>` : ""}
+              <div class="dict-body">
+                <div class="dict-de ${genderTextClass(c.gender)}">${esc(c.term)} ${c.plural ? `<span style="font-weight:400; font-size:0.8rem;">${esc(c.plural)}</span>` : ""}</div>
+                <div class="dict-es">${esc(c.answer)}</div>
+                <div class="dict-meta">${esc(c.morphology)}</div>
+              </div>
+              ${speakBtnsHtml(c.term)}
+            </div>
+          `).join("")}
+          ${verbs.length ? `<div class="section-label"><span>Verbos clave de la lección</span></div>
+            ${verbs.map((v) => `
+              <div class="dict-item">
+                <div class="dict-body">
+                  <div class="dict-de">${esc(v.inf)} <span class="tag ${v.aux === "sein" ? "amber" : "teal"}" style="font-size:0.63rem;">${esc(v.aux)}</span></div>
+                  <div class="dict-es">${esc(v.es)} · <strong>${esc(v.perf)}</strong></div>
+                  <div class="dict-meta">${esc(v.ex)}</div>
+                </div>
+                ${speakBtnsHtml(v.ex)}
+              </div>
+            `).join("")}` : ""}
         </div>
       `;
-    } else if (idx === 2) {
-      if (!day.drills.length) {
-        bodyHtml = `<div class="card"><h3 style="margin-top:0;">Día sin drills extra</h3><p class="muted">Hoy toca repaso ligero en SRS y preparar el Examen Semanal 1 en Wi-Fi.</p></div>`;
-      } else {
-        bodyHtml = `<div class="card"><div class="card-tags"><span class="tag amber">Active Recall</span><span class="tag">Sin pistas previas</span></div>
-          <p class="muted mt-2">Elige tu respuesta antes de ver la explicación gramatical.</p>
-          ${day.drills.map((dr) => {
-            const chosen = dp.drillAnswers[dr.id];
+    } else if (step.kind === "practice") {
+      content = `
+        <div class="card">
+          <h2 style="margin:0 0 6px; font-size:1.1rem;">${esc(step.heading)}</h2>
+          <p class="muted" style="margin-top:0;">${esc(step.intro)}</p>
+          ${step.drills.map((dr) => {
+            const chosen = lp.drills[dr.id];
             const answered = chosen !== undefined;
-            const correct = chosen === dr.answer;
+            const ok = chosen === dr.answer;
             return `<div class="drill-card">
-              <div class="drill-q">${esc(dr.id)} · ${esc(dr.q)}</div>
-              ${dr.options.map((opt, oi) => `
-                <label class="drill-opt">
-                  <input type="radio" name="dr_${dr.id}" data-drill="${dr.id}" value="${oi}" ${chosen === oi ? "checked" : ""}>
-                  <span>${esc(opt)}</span>
-                </label>
-              `).join("")}
-              ${answered ? `<div class="feedback ${correct ? "ok" : "err"}"><strong>${correct ? "¡Correcto!" : "Revisar:"}</strong> ${esc(dr.why)}</div>` : ""}
+              <div class="drill-q">${esc(dr.q)}</div>
+              ${dr.options.map((o, oi) => `<label class="drill-opt">
+                <input type="radio" name="d_${dr.id}" data-ldrill="${dr.id}" value="${oi}" ${chosen === oi ? "checked" : ""}>
+                <span>${esc(o)}</span>
+              </label>`).join("")}
+              ${answered ? `<div class="feedback ${ok ? "ok" : "err"}"><strong>${ok ? "¡Correcto!" : "Revisar:"}</strong> ${esc(dr.why)}</div>` : ""}
             </div>`;
           }).join("")}
-        </div>`;
-      }
-    } else if (idx === 3) {
-      if (!day.videos.length) {
-        bodyHtml = `<div class="card"><h3 style="margin-top:0;">Sin videos obligatorios hoy</h3><p class="muted">Escucha ligera de episodios ya conocidos para consolidar.</p></div>`;
-      } else {
-        bodyHtml = `
-          <div class="card">
-            <div class="card-tags"><span class="tag info">Pausa para video / audio</span></div>
-            <h3 style="margin:10px 0 4px; font-size:1.08rem;">Protocolo de 3 pasadas (YT Premium)</h3>
-            <p class="muted" style="margin-top:0;">Repite el <strong>mismo</strong> video corto antes de cambiar al siguiente:</p>
-            ${["Pasada 1: 0.75x SIN subtítulos (idea global)", "Pasada 2: 1.0x CON subs DE (máx. 2–3 palabras nuevas a SRS)", "Pasada 3: 1.0x SIN subtítulos (shadowing en voz baja)"].map((lbl, i) => {
-              const checked = !!dp.videoChecks[i];
-              return `<label class="check-item ${checked ? "checked" : ""}">
-                <input type="checkbox" data-vidpass="${i}" ${checked ? "checked" : ""}>
-                <span>${esc(lbl)}</span>
-              </label>`;
-            }).join("")}
-            <div class="section-label"><span>Recursos verificados de hoy</span></div>
-            ${day.videos.map((v) => `
-              <div class="video-card">
-                <div><div class="v-title">${esc(v.title)}</div><div class="v-sub">${esc(v.meta)}</div></div>
-                <a class="video-link" href="${esc(v.url)}" target="_blank" rel="noopener">Abrir ↗</a>
-              </div>
-            `).join("")}
-            <p class="muted mb-0">Sal solo a YouTube / YT Music para verlo offline y regresa aquí para marcar tu avance.</p>
-          </div>
-        `;
-      }
-    } else if (idx === 4) {
-      bodyHtml = `
+        </div>
+      `;
+    } else if (step.kind === "speak") {
+      content = `
         <div class="card">
-          <div class="card-tags"><span class="tag ${day.pmMode === "timer" ? "amber" : "teal"}">6:00–8:00 PM · Autobús</span></div>
-          <h3 style="margin:10px 0 4px; font-size:1.1rem;">${esc(day.pmTitle)}</h3>
-          <p style="margin:0 0 10px; font-size:0.9rem; color:var(--ink-soft);">${esc(day.pmTopic)}</p>
-          ${day.pmChecks.map((c, i) => {
-            const checked = !!dp.pmChecks[i];
-            return `<label class="check-item ${checked ? "checked" : ""}">
-              <input type="checkbox" data-pmchk="${i}" ${checked ? "checked" : ""}>
-              <span>${esc(c)}</span>
-            </label>`;
-          }).join("")}
-          <button id="btnOpenPmTool" type="button" class="btn btn-amber btn-block mt-3">
-            ${day.pmMode === "timer" ? "Abrir Temporizador 4-3-2 →" : "Abrir Monólogo escrito →"}
-          </button>
+          <h2 style="margin:0 0 6px; font-size:1.1rem;">${esc(step.heading)}</h2>
+          <p style="margin:0 0 8px; font-size:0.87rem; color:var(--ink-soft);">${esc(step.intro)}</p>
+          <div class="answer-example" style="margin-bottom:10px;">
+            <span>${esc(step.modelPhrase)}</span>
+            ${speakBtnsHtml(step.modelPhrase)}
+          </div>
+          <p class="muted"><strong>Tu reto:</strong> ${esc(step.prompt)}</p>
+          <div class="rec-box">
+            <div class="muted" id="inlineRecStatus">Listo para grabar (${esc(lesson.id)})</div>
+            <div class="rec-timer" id="inlineRecTimer">00:00</div>
+            <div class="row">
+              <button id="btnInlineRec" class="btn btn-primary flex-1" type="button">${isRecording ? "■ Detener y guardar" : "● Grabar voz"}</button>
+              <button id="btnGoAudioVault" class="btn btn-outline" type="button">Ver audios</button>
+            </div>
+          </div>
         </div>
       `;
     }
 
-    playerEl.innerHTML = `
+    el.innerHTML = `
       <div class="session-bar">
-        <button id="btnBackToToday" type="button" class="btn btn-outline btn-sm">← Hoy</button>
+        <button id="btnBackCourse" type="button" class="btn btn-outline btn-sm">← Curso</button>
         <div class="progress-track"><div class="progress-fill" style="width:${pct}%;"></div></div>
-        <span class="step-counter">${idx + 1}/${steps.length}</span>
+        <span class="step-counter">${activeStepIdx + 1}/${lesson.steps.length}</span>
       </div>
-      ${bodyHtml}
+      ${content}
       <div class="row mt-2">
-        ${idx > 0 ? `<button id="btnPrevStep" type="button" class="btn btn-outline">Anterior</button>` : ""}
-        <button id="btnCompleteStep" type="button" class="btn btn-primary flex-1">
-          ${dp.stepsDone[idx] ? (idx < steps.length - 1 ? "Siguiente paso →" : "Volver al resumen") : (idx < steps.length - 1 ? `Listo · Siguiente →` : "Completar día ✓")}
+        ${activeStepIdx > 0 ? '<button id="btnPrevLStep" type="button" class="btn btn-outline">Anterior</button>' : ""}
+        <button id="btnNextLStep" type="button" class="btn btn-primary flex-1">
+          ${activeStepIdx < lesson.steps.length - 1 ? "Completar y continuar →" : "Finalizar lección ✓"}
         </button>
       </div>
     `;
 
-    document.getElementById("btnBackToToday").addEventListener("click", () => {
-      activeStepIdx = null;
-      renderToday();
-    });
-    const prevBtn = document.getElementById("btnPrevStep");
-    if (prevBtn) prevBtn.addEventListener("click", () => {
-      activeStepIdx = Math.max(0, idx - 1);
-      renderToday();
-    });
-
-    document.getElementById("btnCompleteStep").addEventListener("click", () => {
-      if (!dp.stepsDone[idx]) {
-        dp.stepsDone[idx] = true;
-        if (step.rama && step.credit) {
-          addMinutes(step.rama, step.credit);
-          showToast(`+${step.credit} min a ${step.rama}`);
-        } else {
-          saveState();
-        }
-      }
-      if (idx < steps.length - 1) {
-        activeStepIdx = idx + 1;
+    document.getElementById("btnBackCourse").addEventListener("click", () => { activeLessonId = null; renderCourse(); updateLiveBar(); });
+    const prevB = document.getElementById("btnPrevLStep");
+    if (prevB) prevB.addEventListener("click", () => { activeStepIdx--; renderCourse(); updateLiveBar(); window.scrollTo({ top: 0 }); });
+    document.getElementById("btnNextLStep").addEventListener("click", () => {
+      lp.stepsDone[activeStepIdx] = true;
+      saveState();
+      if (activeStepIdx < lesson.steps.length - 1) {
+        activeStepIdx++;
       } else {
-        activeStepIdx = null;
-        showToast("¡Día completado!");
+        activeLessonId = null;
+        showToast(`Lección ${lesson.number} completada ✓`);
       }
-      renderToday();
+      renderCourse(); updateLiveBar(); window.scrollTo({ top: 0 });
     });
 
-    const goSrs = document.getElementById("btnGoDaySrs");
-    if (goSrs) goSrs.addEventListener("click", () => switchView("srs"));
-
-    const openPm = document.getElementById("btnOpenPmTool");
-    if (openPm) openPm.addEventListener("click", () => {
-      switchView("fluency");
-      selectFluencyTab(day.pmMode === "timer" ? "timer" : "output");
-      if (day.pmMode === "timer") {
-        document.getElementById("timerPromptInput").value = day.pmTopic;
-      }
-    });
-
-    playerEl.querySelectorAll("[data-wifi]").forEach((cb) => {
+    el.querySelectorAll("[data-lpass]").forEach((cb) => {
       cb.addEventListener("change", () => {
-        dp.wifiChecks[cb.dataset.wifi] = cb.checked;
+        lp.passes[activeStepIdx + "_" + cb.dataset.lpass] = cb.checked;
         cb.closest(".check-item").classList.toggle("checked", cb.checked);
         saveState();
       });
     });
-    playerEl.querySelectorAll("[data-vidpass]").forEach((cb) => {
-      cb.addEventListener("change", () => {
-        dp.videoChecks[cb.dataset.vidpass] = cb.checked;
-        cb.closest(".check-item").classList.toggle("checked", cb.checked);
-        saveState();
-      });
-    });
-    playerEl.querySelectorAll("[data-pmchk]").forEach((cb) => {
-      cb.addEventListener("change", () => {
-        dp.pmChecks[cb.dataset.pmchk] = cb.checked;
-        cb.closest(".check-item").classList.toggle("checked", cb.checked);
-        saveState();
-      });
-    });
-    playerEl.querySelectorAll("[data-drill]").forEach((r) => {
+    el.querySelectorAll("[data-ldrill]").forEach((r) => {
       r.addEventListener("change", () => {
-        dp.drillAnswers[r.dataset.drill] = Number(r.value);
+        lp.drills[r.dataset.ldrill] = Number(r.value);
         saveState();
-        renderStepPlayer(day, dp, steps, idx);
+        renderLessonPlayer(el);
       });
+    });
+    const inlineRecBtn = document.getElementById("btnInlineRec");
+    if (inlineRecBtn) inlineRecBtn.addEventListener("click", () => toggleRecording(`${lesson.title} · Paso 5`));
+    const goVault = document.getElementById("btnGoAudioVault");
+    if (goVault) goVault.addEventListener("click", () => {
+      moreTab = "audio";
+      switchView("more");
     });
   }
 
-  // ── VIEW 2: SRS (Anki + Bloques V2 + Escribir) ─────────────────────────
+  // ── VIEW 2: SRS (Color-coded + SVG + TTS + 3 Modes) ────────────────────
   let srsMode = "anki";
   let srsFilter = "due";
   let sessionQueue = [];
@@ -587,662 +708,700 @@
   let answerRevealed = false;
   let blockPlaced = [];
   let blockBank = [];
-  let blockChecked = null; // null | { ok, msg }
-  let writeChecked = null; // null | { ok, msg }
+  let blockChecked = null;
+  let writeChecked = null;
 
-  function rebuildQueue() {
-    sessionQueue = getDueCards(srsFilter).map((c) => c.id);
-    currentCardId = sessionQueue.length ? sessionQueue[0] : null;
-    resetCardInteraction();
+  function filteredSrsCards() {
+    const cards = allCards();
+    if (srsFilter === "all") return cards;
+    if (srsFilter === "hard") return cards.filter((c) => [1, 2].includes(getCardProg(c.id).lastRating));
+    if (["der", "die", "das"].includes(srsFilter)) return cards.filter((c) => c.gender === srsFilter);
+    return cards.filter((c) => ["NUEVA", "REPASAR HOY"].includes(getCardStatus(c.id)));
   }
 
-  function resetCardInteraction() {
+  function rebuildQueue() {
+    sessionQueue = filteredSrsCards().map((c) => c.id);
+    currentCardId = sessionQueue[0] || null;
+    resetCardUI();
+  }
+
+  function resetCardUI() {
     answerRevealed = false;
     blockChecked = null;
     writeChecked = null;
     const card = allCards().find((c) => c.id === currentCardId);
     if (card && card.blocks && card.blocks.length) {
       blockPlaced = [];
-      blockBank = shuffle(card.blocks.map((w, i) => ({ id: i, text: w })));
+      blockBank = shuffle(card.blocks.map((text, id) => ({ id, text })));
     } else {
-      blockPlaced = [];
-      blockBank = [];
+      blockPlaced = []; blockBank = [];
     }
   }
 
-  function rateCurrentCard(rating) {
+  function rateCard(rating) {
     if (!currentCardId) return;
     const prev = getCardProg(currentCardId);
     const st = nextStage(prev.stage, rating);
     const interval = INTERVALS[st];
     const today = todayISO();
     state.srsProgress[currentCardId] = {
-      stage: st,
-      lastDate: today,
-      nextDate: addDays(today, interval),
-      lastRating: rating,
-      reviews: (prev.reviews || 0) + 1
+      stage: st, lastDate: today, nextDate: addDays(today, interval),
+      lastRating: rating, reviews: (prev.reviews || 0) + 1
     };
-    bumpReviewCount();
+    if (state.reviewsToday.date !== today) state.reviewsToday = { date: today, count: 0 };
+    state.reviewsToday.count++;
     saveState();
 
-    // Remove current from front; if rating 1 or 2, re-queue at end (Anki style!)
     sessionQueue.shift();
     if (rating === 1 || rating === 2) {
-      const insertAt = rating === 1 ? Math.min(2, sessionQueue.length) : sessionQueue.length;
-      sessionQueue.splice(insertAt, 0, currentCardId);
-      showToast(rating === 1 ? "Volverá pronto en esta sesión" : "Volverá al final · dif. 1d");
+      sessionQueue.splice(rating === 1 ? Math.min(2, sessionQueue.length) : sessionQueue.length, 0, currentCardId);
+      showToast(rating === 1 ? "Volverá pronto en esta sesión" : "Volverá al final · dif. 1 d");
     } else {
-      showToast(`Bien · próxima vez en ${interval} d`);
-      if (state.reviewsToday.count % 5 === 0) addMinutes("language", 5);
+      showToast(`Bien · próximo repaso en ${interval} d`);
     }
-
-    currentCardId = sessionQueue.length ? sessionQueue[0] : null;
-    resetCardInteraction();
-    updateHeaderAndBadges();
+    currentCardId = sessionQueue[0] || null;
+    if (!currentCardId) renderSrs._cleared = true;
+    resetCardUI();
+    updateDueBadge();
     renderSrs();
   }
 
   function renderSrs() {
     const stage = document.getElementById("srsStage");
-    if (currentCardId && !sessionQueue.includes(currentCardId)) rebuildQueue();
-    if (!currentCardId && sessionQueue.length === 0) {
-      // Only auto-rebuild when switching filters/modes, check if there really are none
-      const available = getDueCards(srsFilter);
-      if (available.length && !renderSrs._justCleared) {
-        rebuildQueue();
-      }
-    }
-    renderSrs._justCleared = false;
+    if (!currentCardId && !renderSrs._cleared && filteredSrsCards().length) rebuildQueue();
+    renderSrs._cleared = false;
 
     const card = allCards().find((c) => c.id === currentCardId);
     if (!card) {
-      const label = srsFilter === "due" ? "¡Todo repasado por hoy!" : srsFilter === "hard" ? "Sin tarjetas difíciles (1–2)" : "Sin tarjetas disponibles";
-      stage.innerHTML = `
-        <div class="card" style="text-align:center; padding:30px 18px;">
-          <div style="font-size:2rem; margin-bottom:8px;">✓</div>
-          <h2 style="margin:0 0 6px; font-size:1.18rem;">${esc(label)}</h2>
-          <p class="muted" style="margin:0 0 14px;">Excelente sesión de recuperación activa. Puedes practicar todas las tarjetas en modo <strong>Bloques V2</strong> o <strong>Escribir</strong>.</p>
-          <div class="row">
-            <button id="btnPracticeAll" type="button" class="btn btn-primary flex-1">Practicar todas</button>
-            <button id="btnAddMore" type="button" class="btn btn-outline flex-1">+ Nueva tarjeta</button>
-          </div>
-        </div>
-      `;
-      document.getElementById("btnPracticeAll").addEventListener("click", () => {
+      stage.innerHTML = `<div class="card" style="text-align:center; padding:26px 16px;">
+        <div style="font-size:1.8rem;">✓</div>
+        <h3 style="margin:6px 0;">No hay tarjetas en este filtro</h3>
+        <p class="muted">Puedes practicar todas, cambiar a un color (der/die/das) o añadir nuevas desde el Diccionario.</p>
+        <button id="btnSrsAll" type="button" class="btn btn-primary mt-2">Ver todas las tarjetas</button>
+      </div>`;
+      document.getElementById("btnSrsAll").addEventListener("click", () => {
         srsFilter = "all";
-        updateFilterPills();
-        rebuildQueue();
-        renderSrs();
+        document.querySelectorAll("#srsFilterRow .phase-pill").forEach((p) => p.classList.toggle("active", p.dataset.filter === "all"));
+        rebuildQueue(); renderSrs();
       });
-      document.getElementById("btnAddMore").addEventListener("click", openNewCardModal);
       return;
     }
 
     const prog = getCardProg(card.id);
     const status = getCardStatus(card.id);
-    const statusClass = status === "REPASAR HOY" ? "danger" : status === "NUEVA" ? "info" : "ok";
-    const promptHtml = esc(card.prompt).replace(/___/g, '<span class="cloze-blank">&nbsp;&nbsp;&nbsp;</span>');
+    const gClass = ["der", "die", "das"].includes(card.gender) ? `card-${card.gender}` : "";
+    const promptHtml = esc(card.prompt).replace(/___/g, '<span class="cloze-blank">&nbsp;&nbsp;</span>');
+    const artHtml = card.img && ICONS[card.img] ? `<div class="card-art">${ICONS[card.img]}</div>` : "";
+    const speakTarget = card.example || card.term || card.answer;
 
     let body = "";
     if (srsMode === "anki") {
       body = `
-        <div class="srs-card">
+        <div class="srs-card ${gClass}">
           <div class="card-tags">
-            <span class="tag teal">${esc(card.id)} · ${esc(card.type)}</span>
-            <span class="tag ${statusClass}">${esc(status)} · E${prog.stage}</span>
+            ${genderBadge(card.gender)}
+            <span class="tag">${esc(status)} · E${prog.stage}</span>
           </div>
+          ${artHtml}
           <div class="cloze-prompt">${promptHtml}</div>
+          <div style="text-align:center;">${speakBtnsHtml(speakTarget)}</div>
           ${answerRevealed ? `
             <div class="answer-panel">
               <div class="answer-main">${esc(card.answer)}</div>
               <div class="answer-detail">${esc(card.morphology || "")}</div>
-              ${card.example ? `<div class="answer-example">${esc(card.example)}</div>` : ""}
+              ${card.example ? `<div class="answer-example"><span>${esc(card.example)}</span>${speakBtnsHtml(card.example)}</div>` : ""}
               ${card.why ? `<div class="muted mt-2"><strong>¿Por qué?</strong> ${esc(card.why)}</div>` : ""}
             </div>
-          ` : `<div class="muted" style="text-align:center;">Intenta evocar la respuesta y la forma gramatical antes de revelar.</div>`}
+          ` : '<div class="muted mt-2" style="text-align:center;">Intenta recordar artículo, plural y significado antes de revelar.</div>'}
         </div>
-        ${!answerRevealed ? `
-          <button id="btnRevealCard" type="button" class="btn btn-primary btn-block">Mostrar respuesta</button>
-        ` : `
-          <div class="rating-grid">
-            <button type="button" class="rate-btn rate-1" data-rate="1"><span class="rn">1 · Otra vez</span><span class="ri">Reintentar hoy</span></button>
-            <button type="button" class="rate-btn rate-2" data-rate="2"><span class="rn">2 · Difícil</span><span class="ri">${INTERVALS[Math.max(1, prog.stage)]} d</span></button>
-            <button type="button" class="rate-btn rate-3" data-rate="3"><span class="rn">3 · Bien</span><span class="ri">${INTERVALS[Math.min(7, prog.stage + 1)]} d</span></button>
-            <button type="button" class="rate-btn rate-4" data-rate="4"><span class="rn">4 · Fácil</span><span class="ri">${INTERVALS[Math.min(7, prog.stage + 2)]} d</span></button>
-          </div>
-        `}
+        ${!answerRevealed
+          ? '<button id="btnReveal" type="button" class="btn btn-primary btn-block">Mostrar respuesta</button>'
+          : `<div class="rating-grid">
+              <button type="button" class="rate-btn rate-1" data-rate="1"><span class="rn">1 · Otra vez</span><span class="ri">Hoy</span></button>
+              <button type="button" class="rate-btn rate-2" data-rate="2"><span class="rn">2 · Difícil</span><span class="ri">${INTERVALS[Math.max(1, prog.stage)]} d</span></button>
+              <button type="button" class="rate-btn rate-3" data-rate="3"><span class="rn">3 · Bien</span><span class="ri">${INTERVALS[Math.min(7, prog.stage + 1)]} d</span></button>
+              <button type="button" class="rate-btn rate-4" data-rate="4"><span class="rn">4 · Fácil</span><span class="ri">${INTERVALS[Math.min(7, prog.stage + 2)]} d</span></button>
+            </div>`}
       `;
     } else if (srsMode === "blocks") {
       if (!card.blocks || !card.blocks.length) {
-        body = `<div class="card"><p class="muted">Esta tarjeta no tiene bloques ordenables. Usa el modo <strong>Cloze (Anki)</strong> o <strong>Escribir</strong>.</p><button id="btnSkipBlock" type="button" class="btn btn-soft btn-block">Siguiente tarjeta →</button></div>`;
+        body = `<div class="card"><p class="muted">Esta tarjeta es vocabulario individual. Prueba modo <strong>Cloze</strong> o <strong>Escribir</strong>, o avanza a una oración V2.</p><button id="btnSkipBlk" type="button" class="btn btn-soft btn-block">Siguiente tarjeta →</button></div>`;
       } else {
-        body = `
-          <div class="srs-card">
-            <div class="card-tags">
-              <span class="tag teal">${esc(card.id)} · Ordenar V2</span>
-              <span class="tag">${esc(card.topic)}</span>
-            </div>
-            <p class="muted mt-2 mb-0">Toca las palabras en el orden correcto (cuida posición V2 y Satzklammer):</p>
-            <div class="blocks-zone" id="blocksZone">
-              ${blockPlaced.length === 0 ? '<span class="muted">Toca las fichas de abajo…</span>' : blockPlaced.map((b, i) => `<button type="button" class="word-chip placed" data-placed="${i}">${esc(b.text)}</button>`).join("")}
-            </div>
-            <div class="blocks-bank">
-              ${blockBank.map((b, i) => `<button type="button" class="word-chip" data-bank="${i}">${esc(b.text)}</button>`).join("")}
-            </div>
-            ${blockChecked ? `<div class="feedback ${blockChecked.ok ? "ok" : "err"}"><strong>${blockChecked.ok ? "¡Exacto!" : "Casi:"}</strong> ${esc(blockChecked.msg)}</div>` : ""}
-          </div>
-          <div class="row">
-            <button id="btnClearBlocks" type="button" class="btn btn-outline">Limpiar</button>
-            <button id="btnCheckBlocks" type="button" class="btn btn-primary flex-1">${blockChecked ? "Verificar de nuevo" : "Comprobar orden"}</button>
-          </div>
-          ${blockChecked ? `<div class="rating-grid mt-2">
-            <button type="button" class="rate-btn rate-1" data-rate="1"><span class="rn">1 · Repetir</span><span class="ri">Hoy</span></button>
-            <button type="button" class="rate-btn rate-2" data-rate="2"><span class="rn">2 · Difícil</span><span class="ri">1 d</span></button>
-            <button type="button" class="rate-btn rate-3" data-rate="3"><span class="rn">3 · Bien</span><span class="ri">+1 et.</span></button>
-            <button type="button" class="rate-btn rate-4" data-rate="4"><span class="rn">4 · Fácil</span><span class="ri">+2 et.</span></button>
-          </div>` : ""}
-        `;
+        body = `<div class="srs-card">
+          <div class="card-tags">${genderBadge(card.gender)}<span class="tag">${esc(card.term || "")}</span></div>
+          <p class="muted mt-2 mb-0">Ordena las fichas cuidando la posición V2 y el cierre verbal:</p>
+          <div class="blocks-zone">${blockPlaced.length ? blockPlaced.map((b, i) => `<button type="button" class="word-chip placed" data-pl="${i}">${esc(b.text)}</button>`).join("") : '<span class="muted">Toca las palabras…</span>'}</div>
+          <div class="blocks-bank">${blockBank.map((b, i) => `<button type="button" class="word-chip" data-bk="${i}">${esc(b.text)}</button>`).join("")}</div>
+          ${blockChecked ? `<div class="feedback ${blockChecked.ok ? "ok" : "err"}"><strong>${blockChecked.ok ? "¡Exacto!" : "Revisar:"}</strong> ${esc(blockChecked.msg)}</div>` : ""}
+        </div>
+        <div class="row">
+          <button id="btnClrBlk" type="button" class="btn btn-outline">Limpiar</button>
+          <button id="btnChkBlk" type="button" class="btn btn-primary flex-1">Comprobar</button>
+        </div>
+        ${blockChecked ? `<div class="rating-grid mt-2">
+          <button type="button" class="rate-btn rate-1" data-rate="1"><span class="rn">1</span><span class="ri">Hoy</span></button>
+          <button type="button" class="rate-btn rate-2" data-rate="2"><span class="rn">2</span><span class="ri">1 d</span></button>
+          <button type="button" class="rate-btn rate-3" data-rate="3"><span class="rn">3</span><span class="ri">+1</span></button>
+          <button type="button" class="rate-btn rate-4" data-rate="4"><span class="rn">4</span><span class="ri">+2</span></button>
+        </div>` : ""}`;
       }
     } else {
-      body = `
-        <div class="srs-card">
-          <div class="card-tags">
-            <span class="tag teal">${esc(card.id)} · Escribir</span>
-            <span class="tag">${esc(card.topic)}</span>
-          </div>
-          <div class="cloze-prompt" style="margin:14px 0;">${promptHtml}</div>
-          <input id="writeInput" class="input" type="text" spellcheck="false" autocorrect="off" autocapitalize="off" autocomplete="off" placeholder="Escribe lo que falta (ä ö ü ß)…">
-          <div class="de-bar" data-target="writeInput">
-            <span class="lbl">DE:</span>
-            <button type="button" class="de-key" data-ch="ä">ä</button>
-            <button type="button" class="de-key" data-ch="ö">ö</button>
-            <button type="button" class="de-key" data-ch="ü">ü</button>
-            <button type="button" class="de-key" data-ch="Ä">Ä</button>
-            <button type="button" class="de-key" data-ch="Ö">Ö</button>
-            <button type="button" class="de-key" data-ch="Ü">Ü</button>
-            <button type="button" class="de-key" data-ch="ß">ß</button>
-          </div>
-          ${writeChecked ? `<div class="feedback ${writeChecked.ok ? "ok" : "err"}"><strong>${writeChecked.ok ? "¡Precisión perfecta!" : "Revisa:"}</strong> ${esc(writeChecked.msg)}</div>` : ""}
+      body = `<div class="srs-card ${gClass}">
+        <div class="card-tags">${genderBadge(card.gender)}${speakBtnsHtml(card.term || speakTarget)}</div>
+        ${artHtml}
+        <div class="cloze-prompt" style="margin:8px 0;">${promptHtml}</div>
+        <input id="writeInput" class="input" type="text" spellcheck="false" autocorrect="off" autocapitalize="off" autocomplete="off" placeholder="Escribe lo que falta (ä ö ü ß)…">
+        <div class="de-bar" data-target="writeInput">
+          <span class="lbl">DE:</span>
+          ${["ä", "ö", "ü", "Ä", "Ö", "Ü", "ß"].map((ch) => `<button type="button" class="de-key" data-ch="${ch}">${ch}</button>`).join("")}
         </div>
-        <button id="btnCheckWrite" type="button" class="btn btn-primary btn-block">Comprobar escritura</button>
-        ${writeChecked ? `<div class="rating-grid mt-2">
-          <button type="button" class="rate-btn rate-1" data-rate="1"><span class="rn">1 · Repetir</span><span class="ri">Hoy</span></button>
-          <button type="button" class="rate-btn rate-2" data-rate="2"><span class="rn">2 · Difícil</span><span class="ri">1 d</span></button>
-          <button type="button" class="rate-btn rate-3" data-rate="3"><span class="rn">3 · Bien</span><span class="ri">+1 et.</span></button>
-          <button type="button" class="rate-btn rate-4" data-rate="4"><span class="rn">4 · Fácil</span><span class="ri">+2 et.</span></button>
-        </div>` : ""}
-      `;
+        ${writeChecked ? `<div class="feedback ${writeChecked.ok ? "ok" : "err"}"><strong>${writeChecked.ok ? "¡Perfecto!" : "Revisa:"}</strong> ${esc(writeChecked.msg)}</div>` : ""}
+      </div>
+      <button id="btnChkWrite" type="button" class="btn btn-primary btn-block">Comprobar escritura</button>
+      ${writeChecked ? `<div class="rating-grid mt-2">
+        <button type="button" class="rate-btn rate-1" data-rate="1"><span class="rn">1</span><span class="ri">Hoy</span></button>
+        <button type="button" class="rate-btn rate-2" data-rate="2"><span class="rn">2</span><span class="ri">1 d</span></button>
+        <button type="button" class="rate-btn rate-3" data-rate="3"><span class="rn">3</span><span class="ri">+1</span></button>
+        <button type="button" class="rate-btn rate-4" data-rate="4"><span class="rn">4</span><span class="ri">+2</span></button>
+      </div>` : ""}`;
     }
 
-    stage.innerHTML = `<div class="muted" style="text-align:right; margin-bottom:6px;">Cola restante: <strong>${sessionQueue.length}</strong></div>${body}`;
+    stage.innerHTML = `<div class="muted" style="text-align:right; margin-bottom:5px;">En cola: <strong>${sessionQueue.length}</strong></div>${body}`;
 
-    const revBtn = document.getElementById("btnRevealCard");
-    if (revBtn) revBtn.addEventListener("click", () => { answerRevealed = true; renderSrs(); });
-
-    stage.querySelectorAll("[data-rate]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        if (sessionQueue.length === 1) renderSrs._justCleared = true;
-        rateCurrentCard(Number(btn.dataset.rate));
-      });
-    });
-
-    const skipBlock = document.getElementById("btnSkipBlock");
-    if (skipBlock) skipBlock.addEventListener("click", () => {
-      sessionQueue.shift();
-      currentCardId = sessionQueue[0] || null;
-      resetCardInteraction();
-      renderSrs();
-    });
-
-    stage.querySelectorAll("[data-bank]").forEach((chip) => {
-      chip.addEventListener("click", () => {
-        const idx = Number(chip.dataset.bank);
-        blockPlaced.push(blockBank.splice(idx, 1)[0]);
-        blockChecked = null;
-        renderSrs();
-      });
-    });
-    stage.querySelectorAll("[data-placed]").forEach((chip) => {
-      chip.addEventListener("click", () => {
-        const idx = Number(chip.dataset.placed);
-        blockBank.push(blockPlaced.splice(idx, 1)[0]);
-        blockChecked = null;
-        renderSrs();
-      });
-    });
-    const clrBlocks = document.getElementById("btnClearBlocks");
-    if (clrBlocks) clrBlocks.addEventListener("click", () => { resetCardInteraction(); renderSrs(); });
-
-    const chkBlocks = document.getElementById("btnCheckBlocks");
-    if (chkBlocks) chkBlocks.addEventListener("click", () => {
+    const rev = document.getElementById("btnReveal");
+    if (rev) rev.addEventListener("click", () => { answerRevealed = true; renderSrs(); });
+    stage.querySelectorAll("[data-rate]").forEach((b) => b.addEventListener("click", () => rateCard(Number(b.dataset.rate))));
+    const skip = document.getElementById("btnSkipBlk");
+    if (skip) skip.addEventListener("click", () => { sessionQueue.shift(); currentCardId = sessionQueue[0] || null; resetCardUI(); renderSrs(); });
+    stage.querySelectorAll("[data-bk]").forEach((c) => c.addEventListener("click", () => { blockPlaced.push(blockBank.splice(Number(c.dataset.bk), 1)[0]); blockChecked = null; renderSrs(); }));
+    stage.querySelectorAll("[data-pl]").forEach((c) => c.addEventListener("click", () => { blockBank.push(blockPlaced.splice(Number(c.dataset.pl), 1)[0]); blockChecked = null; renderSrs(); }));
+    const clr = document.getElementById("btnClrBlk");
+    if (clr) clr.addEventListener("click", () => { resetCardUI(); renderSrs(); });
+    const chk = document.getElementById("btnChkBlk");
+    if (chk) chk.addEventListener("click", () => {
       const built = blockPlaced.map((b) => b.text).join(" ").trim();
       const target = (card.solutionSentence || "").trim();
-      if (built === target) {
-        blockChecked = { ok: true, msg: `${target} — ${card.why || ""}` };
-      } else {
-        blockChecked = { ok: false, msg: `Orden correcto: "${target}". ${card.why || ""}` };
-      }
+      blockChecked = built === target ? { ok: true, msg: `${target}` } : { ok: false, msg: `Correcto: "${target}". ${card.why || ""}` };
       renderSrs();
     });
-
-    const chkWrite = document.getElementById("btnCheckWrite");
-    if (chkWrite) chkWrite.addEventListener("click", () => {
-      const inp = document.getElementById("writeInput");
-      const val = inp.value.trim().replace(/\s+/g, " ");
-      const target = (card.writeAnswer || card.answer).trim().replace(/\s+/g, " ");
-      if (val === target) {
-        writeChecked = { ok: true, msg: `"${target}". ${card.example || ""}` };
-      } else if (val.toLowerCase() === target.toLowerCase()) {
-        writeChecked = { ok: false, msg: `¡Cuidado con mayúsculas/minúsculas! Se escribe: "${target}".` };
-      } else {
-        writeChecked = { ok: false, msg: `Esperado: "${target}". ${card.why || ""}` };
-      }
+    const cw = document.getElementById("btnChkWrite");
+    if (cw) cw.addEventListener("click", () => {
+      const val = document.getElementById("writeInput").value.trim().replace(/\s+/g, " ");
+      const target = (card.writeAnswer || card.term || "").trim();
+      if (val === target) writeChecked = { ok: true, msg: `${target} — ${card.example || ""}` };
+      else if (val.toLowerCase() === target.toLowerCase()) writeChecked = { ok: false, msg: `Cuida mayúsculas/minúsculas: "${target}".` };
+      else writeChecked = { ok: false, msg: `Esperado: "${target}". ${card.why || ""}` };
       renderSrs();
     });
   }
 
-  function updateFilterPills() {
-    document.querySelectorAll("#srsFilterRow .phase-pill").forEach((p) => {
-      p.classList.toggle("active", p.dataset.filter === srsFilter);
-    });
-  }
+  // ── VIEW 3: VERBOS SUELTOS + QUIZ ──────────────────────────────────────
+  let vTab = "list";
+  let vGroup = "all";
+  let vQuizItem = null;
+  let vQuizResult = null;
 
-  // ── New card modal ─────────────────────────────────────────────────────
-  function openNewCardModal() {
-    document.getElementById("newCardModal").classList.add("open");
-    document.getElementById("ncPrompt").focus();
-  }
-  function closeNewCardModal() {
-    document.getElementById("newCardModal").classList.remove("open");
-  }
+  function renderVerbs() {
+    document.getElementById("verbsListPane").style.display = vTab === "list" ? "block" : "none";
+    document.getElementById("verbsQuizPane").style.display = vTab === "quiz" ? "block" : "none";
+    if (vTab === "quiz") { renderVerbQuiz(); return; }
 
-  // ── VIEW 3: FLUIDEZ (4-3-2 Timer & Pushed Output) ──────────────────────
-  let fTab = "timer";
-  let timerRound = 0; // 0=4m, 1=3m, 2=2m
-  let timerLeft = ROUND_SECONDS[0];
-  let timerInterval = null;
-
-  function selectFluencyTab(tab) {
-    fTab = tab;
-    document.querySelectorAll("#fluencySeg button").forEach((b) => b.classList.toggle("active", b.dataset.ftab === tab));
-    document.getElementById("fluencyTimerPane").style.display = tab === "timer" ? "block" : "none";
-    document.getElementById("fluencyOutputPane").style.display = tab === "output" ? "block" : "none";
-    renderFluency();
-  }
-
-  function renderTimerUI() {
-    const m = String(Math.floor(timerLeft / 60)).padStart(2, "0");
-    const s = String(timerLeft % 60).padStart(2, "0");
-    document.getElementById("timerDigits").textContent = `${m}:${s}`;
-    document.getElementById("timerPhaseLbl").textContent = `Ronda ${timerRound + 1} de 3`;
-    const total = ROUND_SECONDS[timerRound];
-    const ratio = Math.max(0, Math.min(1, timerLeft / total));
-    document.getElementById("timerRing").setAttribute("stroke-dashoffset", String(RING_CIRC * (1 - ratio)));
-    for (let i = 0; i < 3; i++) {
-      const pill = document.getElementById("pPill" + i);
-      pill.classList.toggle("active", i === timerRound);
-      pill.classList.toggle("done", i < timerRound);
-    }
-    document.getElementById("btnTimerToggle").textContent = timerInterval ? "Pausar" : (timerLeft < ROUND_SECONDS[timerRound] ? "Reanudar" : "Iniciar");
-  }
-
-  function stopTimer() {
-    if (timerInterval) {
-      clearInterval(timerInterval);
-      timerInterval = null;
-    }
-  }
-
-  function advanceRound() {
-    stopTimer();
-    chime();
-    if (timerRound < 2) {
-      timerRound++;
-      timerLeft = ROUND_SECONDS[timerRound];
-      showToast(`Ronda ${timerRound + 1} lista (${ROUND_SECONDS[timerRound] / 60} min)`);
-    } else {
-      timerRound = 0;
-      timerLeft = ROUND_SECONDS[0];
-      addMinutes("fluency", 9);
-      showToast("¡4-3-2 completado! +9 min a Fluidez");
-    }
-    renderTimerUI();
-  }
-
-  function renderFluency() {
-    renderTimerUI();
-    const day = pack.days.find((d) => d.id === state.selectedDay) || pack.days[0];
-    document.getElementById("outputTopic").textContent = day.pmTopic;
-    document.getElementById("outputChecklist").innerHTML = day.pmChecks.map((c) => `
-      <span class="tag teal" style="margin:0 4px 5px 0;">✓ ${esc(c)}</span>
+    const items = course.verbs.filter((v) => vGroup === "all" || v.group === vGroup);
+    document.getElementById("verbsList").innerHTML = items.map((v) => `
+      <div class="verb-card">
+        <div class="verb-head">
+          <div>
+            <div class="verb-inf">${esc(v.inf)}</div>
+            <div class="verb-es">${esc(v.es)} · <span>${esc(v.prep)}</span></div>
+          </div>
+          ${speakBtnsHtml(v.inf.replace("|", "") + ". " + v.ex)}
+        </div>
+        <div class="conj-grid">
+          <div class="conj-cell"><span>ich</span><strong>${esc(v.pres.ich)}</strong></div>
+          <div class="conj-cell"><span>du</span><strong>${esc(v.pres.du)}</strong></div>
+          <div class="conj-cell"><span>er/sie/es</span><strong>${esc(v.pres.er)}</strong></div>
+          <div class="conj-cell"><span>wir</span><strong>${esc(v.pres.wir)}</strong></div>
+          <div class="conj-cell"><span>ihr</span><strong>${esc(v.pres.ihr)}</strong></div>
+          <div class="conj-cell"><span>sie/Sie</span><strong>${esc(v.pres.sie)}</strong></div>
+        </div>
+        <div class="verb-past">
+          <span class="tag">Prät: <strong>${esc(v.praet)}</strong></span>
+          <span class="tag ${v.aux === "sein" ? "amber" : "teal"}">Perfekt (${esc(v.aux)}): <strong>${esc(v.perf)}</strong></span>
+        </div>
+        <div class="muted mt-2" style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+          <span>${esc(v.ex)}</span>
+        </div>
+      </div>
     `).join("");
-
-    const listEl = document.getElementById("outputLogList");
-    if (!state.outputLogs.length) {
-      listEl.innerHTML = `<div class="card"><p class="muted mb-0">Aún no hay entradas guardadas. Escribe 3–5 frases arriba para revisarlas después con Wi-Fi.</p></div>`;
-    } else {
-      listEl.innerHTML = state.outputLogs.slice().reverse().map((l) => `
-        <div class="log-item">
-          <div class="log-meta"><strong>${esc(l.date)}</strong><span>${l.words} palabras</span></div>
-          <p>${esc(l.text)}</p>
-        </div>
-      `).join("");
-    }
   }
 
-  // ── VIEW 4: PROGRESO & SYNC ────────────────────────────────────────────
-  function renderProgress() {
-    const total = Object.values(state.minutes).reduce((a, b) => a + b, 0);
-    document.getElementById("totalMinutesLbl").textContent = `${total} / 780 min (${Math.round((total / 780) * 100)}%)`;
+  function nextVerbQuiz() {
+    const v = course.verbs[Math.floor(Math.random() * course.verbs.length)];
+    const pronKeys = [["ich", "ich"], ["du", "du"], ["er", "er / sie / es"], ["wir", "wir"], ["ihr", "ihr"]];
+    const [pk, plbl] = pronKeys[Math.floor(Math.random() * pronKeys.length)];
+    vQuizItem = { v, pk, plbl, target: v.pres[pk] };
+    vQuizResult = null;
+  }
 
-    document.getElementById("ramasContainer").innerHTML = RAMAS.map((r) => {
-      const val = state.minutes[r.key] || 0;
-      const pct = Math.min(100, Math.round((val / r.meta) * 100));
-      return `<div class="rama-row">
-        <div class="rama-top">
-          <span class="rama-name">${esc(r.label)}</span>
-          <span class="rama-val">${val} / ${r.meta} min (${pct}%)</span>
+  function renderVerbQuiz() {
+    if (!vQuizItem) nextVerbQuiz();
+    const { v, plbl, target } = vQuizItem;
+    const pane = document.getElementById("verbsQuizPane");
+    pane.innerHTML = `
+      <div class="card">
+        <div class="card-tags"><span class="tag teal">Conjugación aislada</span>${speakBtnsHtml(v.inf.replace("|", ""))}</div>
+        <div class="cloze-prompt" style="margin:18px 0 8px;">${esc(v.inf)} <span style="font-weight:400; font-size:0.95rem; color:var(--ink-muted);">(${esc(v.es)})</span></div>
+        <p style="text-align:center; font-size:0.92rem; margin:0 0 12px;">Conjuga en presente para <strong>${esc(plbl)}</strong>:</p>
+        <input id="vqInput" class="input" type="text" spellcheck="false" autocapitalize="off" placeholder="Escribe la forma conjugada…">
+        <div class="de-bar" data-target="vqInput">
+          <span class="lbl">DE:</span>
+          ${["ä", "ö", "ü", "ß"].map((ch) => `<button type="button" class="de-key" data-ch="${ch}">${ch}</button>`).join("")}
         </div>
-        <div class="progress-track"><div class="progress-fill" style="width:${pct}%;"></div></div>
-        <div class="rama-actions">
-          <button type="button" class="btn btn-outline btn-sm" data-addmin="${r.key}" data-delta="5">+5m</button>
-          <button type="button" class="btn btn-outline btn-sm" data-addmin="${r.key}" data-delta="15">+15m</button>
-          <button type="button" class="btn btn-outline btn-sm" data-addmin="${r.key}" data-delta="-5">-5m</button>
+        ${vQuizResult ? `<div class="feedback ${vQuizResult.ok ? "ok" : "err"}"><strong>${vQuizResult.ok ? "¡Exacto!" : "Correcto:"}</strong> ${esc(vQuizResult.msg)}</div>` : ""}
+        <div class="row mt-3">
+          <button id="btnVqCheck" type="button" class="btn btn-primary flex-1">Comprobar</button>
+          <button id="btnVqNext" type="button" class="btn btn-outline">Siguiente →</button>
+        </div>
+      </div>
+    `;
+    document.getElementById("btnVqCheck").addEventListener("click", () => {
+      const val = document.getElementById("vqInput").value.trim().toLowerCase();
+      vQuizResult = val === target.toLowerCase()
+        ? { ok: true, msg: `${plbl} ${target} · Perfekt: ${v.perf}` }
+        : { ok: false, msg: `${plbl} ${target} (no "${val || "vacío"}"). Perfekt: ${v.perf}` };
+      renderVerbQuiz();
+    });
+    document.getElementById("btnVqNext").addEventListener("click", () => { nextVerbQuiz(); renderVerbQuiz(); });
+  }
+
+  // ── VIEW 4: DICCIONARIO OFFLINE ────────────────────────────────────────
+  let dictCat = "all";
+  let dictQuery = "";
+
+  function renderDict() {
+    const q = dictQuery.trim().toLowerCase();
+    const list = course.dictionary.filter((d) => {
+      if (dictCat !== "all" && d.cat !== dictCat) return false;
+      if (!q) return true;
+      return d.de.toLowerCase().includes(q) || d.es.toLowerCase().includes(q) || (d.note || "").toLowerCase().includes(q);
+    });
+    document.getElementById("dictCount").textContent = `${list.length} resultado(s)`;
+    document.getElementById("dictList").innerHTML = list.map((d, idx) => {
+      const cls = ["der", "die", "das"].includes(d.cat) ? `d-${d.cat}` : "";
+      const txtCls = genderTextClass(d.cat);
+      return `<div class="dict-item ${cls}">
+        ${d.img && ICONS[d.img] ? `<div class="dict-thumb">${ICONS[d.img]}</div>` : ""}
+        <div class="dict-body">
+          <div class="dict-de ${txtCls}">${esc(d.de)} <span style="font-weight:400; font-size:0.77rem;">${esc(d.plural || "")}</span></div>
+          <div class="dict-es">${esc(d.es)}</div>
+          <div class="dict-meta">${esc(d.note || "")}</div>
+        </div>
+        <div class="dict-actions">
+          ${speakBtnsHtml(d.de)}
+          <button type="button" class="btn btn-soft btn-sm" style="min-height:26px; padding:2px 8px; font-size:0.7rem;" data-adddict="${idx}">+ SRS</button>
         </div>
       </div>`;
     }).join("");
 
-    document.querySelectorAll("[data-addmin]").forEach((b) => {
-      b.addEventListener("click", () => addMinutes(b.dataset.addmin, Number(b.dataset.delta)));
+    document.querySelectorAll("[data-adddict]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const d = list[Number(btn.dataset.adddict)];
+        const id = `D${String(state.customCards.length + 1).padStart(2, "0")}`;
+        const stripped = d.de.replace(/^(der|die|das)\s+/i, "");
+        state.customCards.push({
+          id, type: d.cat === "verb" ? "Verbo" : ["der", "die", "das"].includes(d.cat) ? "Sustantivo" : "Frase",
+          gender: d.cat, img: d.img || "", term: d.de, plural: d.plural,
+          prompt: `¿Cómo se dice "${d.es}" en alemán? (___)`,
+          answer: `${d.de}${d.plural ? ", " + d.plural : ""} (${d.es})`,
+          writeAnswer: stripped,
+          morphology: d.note || "",
+          example: "", why: ""
+        });
+        saveState(); updateDueBadge();
+        showToast(`"${d.de}" añadida a SRS`);
+      });
     });
+  }
 
-    // Stage bars 0..7
+  // ── VIEW 5: MÁS (Tiempo, Audios IndexedDB, 4-3-2, Sync) ────────────────
+  function renderMore() {
+    document.querySelectorAll("#moreSeg button").forEach((b) => b.classList.toggle("active", b.dataset.mtab === moreTab));
+    ["time", "audio", "fluency", "sync"].forEach((t) => {
+      document.getElementById("morePane-" + t).style.display = t === moreTab ? "block" : "none";
+    });
+    updateLiveBar();
+    if (moreTab === "time") renderMoreTime();
+    if (moreTab === "audio") renderAudioVault();
+    if (moreTab === "fluency") renderTimerUI();
+  }
+
+  function renderMoreTime() {
+    const totalSec = Object.values(state.seconds).reduce((a, b) => a + b, 0);
+    document.getElementById("totalTimeBadge").textContent = fmtDurationHuman(totalSec);
+    document.getElementById("ramasContainer").innerHTML = RAMAS.map((r) => {
+      const sec = state.seconds[r.key] || 0;
+      const mins = sec / 60;
+      const pct = Math.min(100, Math.round((mins / r.meta) * 100));
+      return `<div class="rama-row">
+        <div class="rama-top">
+          <span class="rama-name">${esc(r.label)}</span>
+          <span class="rama-val">${fmtDurationHuman(sec)} / ${r.meta}m (${pct}%)</span>
+        </div>
+        <div class="progress-track"><div class="progress-fill" style="width:${pct}%;"></div></div>
+      </div>`;
+    }).join("");
+
     const cards = allCards();
     const counts = Array(8).fill(0);
-    cards.forEach((c) => {
-      const st = Math.min(7, Math.max(0, getCardProg(c.id).stage || 0));
-      counts[st]++;
-    });
+    cards.forEach((c) => { counts[Math.min(7, Math.max(0, getCardProg(c.id).stage || 0))]++; });
     const maxC = Math.max(1, ...counts);
     document.getElementById("srsTotalBadge").textContent = `${cards.length} tarjetas`;
     document.getElementById("stageChart").innerHTML = counts.map((cnt, st) => {
       const h = Math.max(6, Math.round((cnt / maxC) * 52));
-      return `<div class="stage-col">
-        <span class="cnt">${cnt}</span>
-        <div class="stage-bar" style="height:${h}px; opacity:${cnt ? 1 : 0.2};"></div>
-        <span class="sl">E${st}</span>
-      </div>`;
+      return `<div class="stage-col"><span class="cnt">${cnt}</span><div class="stage-bar" style="height:${h}px; opacity:${cnt ? 1 : 0.2};"></div><span class="sl">E${st}</span></div>`;
     }).join("");
   }
 
-  function buildTxtSummary() {
+  // ── MediaRecorder Audio Vault ──────────────────────────────────────────
+  let mediaRecorder = null;
+  let recChunks = [];
+  let isRecording = false;
+  let recSeconds = 0;
+  let recInterval = null;
+  let recLabel = "";
+
+  async function toggleRecording(labelOverride) {
+    if (isRecording && mediaRecorder) {
+      mediaRecorder.stop();
+      return;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      showToast("Este navegador no permite grabar audio aquí");
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mime = MediaRecorder.isTypeSupported("audio/webm") ? "audio/webm" : MediaRecorder.isTypeSupported("audio/mp4") ? "audio/mp4" : "";
+      mediaRecorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+      recChunks = [];
+      recLabel = labelOverride || (document.getElementById("recTagInput").value.trim() || "Práctica oral");
+      recSeconds = 0;
+      isRecording = true;
+
+      mediaRecorder.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) recChunks.push(ev.data); };
+      mediaRecorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        clearInterval(recInterval);
+        isRecording = false;
+        const blob = new Blob(recChunks, { type: mediaRecorder.mimeType || "audio/webm" });
+        const ext = (blob.type || "").includes("mp4") ? "m4a" : "webm";
+        await saveRecording({
+          id: "rec_" + Date.now(),
+          label: recLabel,
+          date: todayISO(),
+          duration: recSeconds,
+          mime: blob.type || "audio/webm",
+          ext,
+          createdAt: Date.now(),
+          blob
+        });
+        state.seconds.output = (state.seconds.output || 0) + recSeconds;
+        saveState();
+        updateRecUI();
+        renderAudioVault();
+        if (currentView === "course" && activeLessonId) renderLessonPlayer(document.getElementById("lessonPlayer"));
+        showToast(`Audio guardado offline (${fmtMMSS(recSeconds)})`);
+      };
+
+      mediaRecorder.start();
+      recInterval = setInterval(() => { recSeconds++; updateRecUI(); }, 1000);
+      updateRecUI();
+    } catch (_) {
+      showToast("Permite el acceso al micrófono para grabar");
+    }
+  }
+
+  function updateRecUI() {
+    const t1 = document.getElementById("recTimer");
+    const s1 = document.getElementById("recStatusLbl");
+    const b1 = document.getElementById("btnRecToggle");
+    if (t1) t1.textContent = fmtMMSS(recSeconds);
+    if (s1) s1.textContent = isRecording ? `Grabando: ${recLabel}` : "Listo para grabar";
+    if (b1) {
+      b1.textContent = isRecording ? "■ Detener y guardar" : "● Grabar voz";
+      b1.className = isRecording ? "btn btn-danger flex-1" : "btn btn-primary flex-1";
+    }
+    const t2 = document.getElementById("inlineRecTimer");
+    const s2 = document.getElementById("inlineRecStatus");
+    const b2 = document.getElementById("btnInlineRec");
+    if (t2) t2.textContent = fmtMMSS(recSeconds);
+    if (s2) s2.textContent = isRecording ? "Grabando tu voz…" : "Listo para grabar";
+    if (b2) {
+      b2.textContent = isRecording ? "■ Detener y guardar" : "● Grabar voz";
+      b2.className = isRecording ? "btn btn-danger flex-1" : "btn btn-primary flex-1";
+    }
+  }
+
+  async function renderAudioVault() {
+    const list = await listRecordings();
+    document.getElementById("audioCountBadge").textContent = `${list.length} grabaciones`;
+    const container = document.getElementById("audioList");
+    if (!list.length) {
+      container.innerHTML = '<div class="card"><p class="muted mb-0">Aún no tienes audios guardados. Graba en el autobús o sube un archivo de tu grabadora nativa.</p></div>';
+      return;
+    }
+    container.innerHTML = list.map((rec) => {
+      const url = URL.createObjectURL(rec.blob);
+      return `<div class="rec-item">
+        <div class="rec-meta"><strong>${esc(rec.label)}</strong><span>${esc(rec.date)} · ${fmtMMSS(rec.duration || 0)}</span></div>
+        <audio controls preload="metadata" src="${url}"></audio>
+        <div class="row">
+          <button type="button" class="btn btn-soft btn-sm flex-1" data-sharer="${rec.id}">Compartir / Subir</button>
+          <button type="button" class="btn btn-outline btn-sm" data-dlr="${rec.id}">Descargar</button>
+          <button type="button" class="btn btn-danger-soft btn-sm" data-delr="${rec.id}">Borrar</button>
+        </div>
+      </div>`;
+    }).join("");
+
+    container.querySelectorAll("[data-dlr]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const rec = list.find((r) => r.id === btn.dataset.dlr);
+        if (!rec) return;
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(rec.blob);
+        a.download = `aleman_${rec.date}_${rec.id}.${rec.ext || "webm"}`;
+        a.click();
+      });
+    });
+    container.querySelectorAll("[data-sharer]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const rec = list.find((r) => r.id === btn.dataset.sharer);
+        if (!rec) return;
+        const file = new File([rec.blob], `aleman_${rec.date}.${rec.ext || "webm"}`, { type: rec.mime || "audio/webm" });
+        if (navigator.canShare && navigator.canShare({ files: [file] })) {
+          try { await navigator.share({ files: [file], title: rec.label }); } catch (_) {}
+        } else {
+          const a = document.createElement("a");
+          a.href = URL.createObjectURL(rec.blob);
+          a.download = file.name;
+          a.click();
+          showToast("Audio descargado (compártelo a Drive/Antigravity)");
+        }
+      });
+    });
+    container.querySelectorAll("[data-delr]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        await deleteRecording(btn.dataset.delr);
+        renderAudioVault();
+        showToast("Grabación eliminada");
+      });
+    });
+  }
+
+  // ── 4-3-2 Timer ────────────────────────────────────────────────────────
+  let tRound = 0;
+  let tLeft = ROUND_SECONDS[0];
+  let tInt = null;
+
+  function renderTimerUI() {
+    document.getElementById("timerDigits").textContent = fmtMMSS(tLeft);
+    document.getElementById("timerPhaseLbl").textContent = `Ronda ${tRound + 1} de 3`;
+    const ratio = Math.max(0, Math.min(1, tLeft / ROUND_SECONDS[tRound]));
+    document.getElementById("timerRing").setAttribute("stroke-dashoffset", String(RING_CIRC * (1 - ratio)));
+    for (let i = 0; i < 3; i++) {
+      const p = document.getElementById("pPill" + i);
+      p.classList.toggle("active", i === tRound);
+      p.classList.toggle("done", i < tRound);
+    }
+    document.getElementById("btnTimerToggle").textContent = tInt ? "Pausar" : (tLeft < ROUND_SECONDS[tRound] ? "Reanudar" : "Iniciar");
+  }
+
+  function advance432() {
+    if (tInt) { clearInterval(tInt); tInt = null; }
+    chime();
+    if (tRound < 2) { tRound++; tLeft = ROUND_SECONDS[tRound]; }
+    else { tRound = 0; tLeft = ROUND_SECONDS[0]; showToast("¡4-3-2 completado!"); }
+    renderTimerUI();
+  }
+
+  // ── Sync / Export ──────────────────────────────────────────────────────
+  function buildSummaryTxt() {
     const cards = allCards();
-    const total = Object.values(state.minutes).reduce((a, b) => a + b, 0);
     const lines = [
-      `RESUMEN DEUTSCHBUS — ${pack.weekLabel.toUpperCase()} (${todayISO()})`,
-      `4 Ramas (min): Input ${state.minutes.input} | Output ${state.minutes.output} | Language ${state.minutes.language} | Fluency ${state.minutes.fluency} | TOTAL ${total}/780`,
+      `RESUMEN DEUTSCHBUS v2.0 (${todayISO()})`,
+      `Tiempo real: Input ${fmtDurationHuman(state.seconds.input)} | Output ${fmtDurationHuman(state.seconds.output)} | Language ${fmtDurationHuman(state.seconds.language)} | Fluency ${fmtDurationHuman(state.seconds.fluency)}`,
+      `Lecciones: ${course.lessons.map((l) => `${l.id}:${Object.values(getLessonProg(l.id).stepsDone).filter(Boolean).length}/${l.steps.length}`).join(" · ")}`,
       `Tarjetas SRS (${cards.length}):`,
       ...cards.map((c) => {
         const p = getCardProg(c.id);
-        return `- ${c.id}: etapa ${p.stage} | últ. calif: ${p.lastRating ?? "-"} | próx: ${p.nextDate || "NUEVA"}`;
+        return `- ${c.id} (${c.gender}): E${p.stage} | calif:${p.lastRating ?? "-"} | próx:${p.nextDate || "NUEVA"}`;
       })
     ];
-    if (state.outputLogs.length) {
-      lines.push("", "Monólogos recientes:");
-      state.outputLogs.slice(-3).forEach((l) => {
-        lines.push(`[${l.date} · ${l.words}p] ${l.text.replace(/\n+/g, " / ")}`);
-      });
-    }
     return lines.join("\n");
   }
 
-  function downloadFile(filename, content, mime) {
-    const blob = new Blob([content], { type: mime });
-    const url = URL.createObjectURL(blob);
+  function downloadFile(name, content, mime) {
     const a = document.createElement("a");
-    a.href = url;
-    a.download = filename;
-    a.click();
-    URL.revokeObjectURL(url);
+    a.href = URL.createObjectURL(new Blob([content], { type: mime }));
+    a.download = name; a.click();
   }
 
   // ── Event wiring ───────────────────────────────────────────────────────
-  document.querySelectorAll(".nav-btn").forEach((b) => {
-    b.addEventListener("click", () => switchView(b.dataset.view));
-  });
-
+  document.querySelectorAll(".nav-btn").forEach((b) => b.addEventListener("click", () => switchView(b.dataset.view)));
   document.getElementById("themeToggle").addEventListener("click", () => {
-    state.theme = state.theme === "dark" ? "light" : "dark";
-    saveState();
-    applyTheme();
+    state.theme = state.theme === "dark" ? "light" : "dark"; saveState(); applyTheme();
   });
 
-  document.querySelectorAll("#srsModeSeg button").forEach((b) => {
-    b.addEventListener("click", () => {
-      srsMode = b.dataset.mode;
-      document.querySelectorAll("#srsModeSeg button").forEach((x) => x.classList.toggle("active", x === b));
-      resetCardInteraction();
-      renderSrs();
-    });
-  });
+  document.querySelectorAll("#srsModeSeg button").forEach((b) => b.addEventListener("click", () => {
+    srsMode = b.dataset.mode;
+    document.querySelectorAll("#srsModeSeg button").forEach((x) => x.classList.toggle("active", x === b));
+    resetCardUI(); renderSrs();
+  }));
+  document.querySelectorAll("#srsFilterRow .phase-pill").forEach((b) => b.addEventListener("click", () => {
+    srsFilter = b.dataset.filter;
+    document.querySelectorAll("#srsFilterRow .phase-pill").forEach((x) => x.classList.toggle("active", x === b));
+    rebuildQueue(); renderSrs();
+  }));
 
-  document.querySelectorAll("#srsFilterRow .phase-pill").forEach((b) => {
-    b.addEventListener("click", () => {
-      srsFilter = b.dataset.filter;
-      updateFilterPills();
-      rebuildQueue();
-      renderSrs();
-    });
-  });
-
-  document.getElementById("btnNewCard").addEventListener("click", openNewCardModal);
-  document.getElementById("btnCancelNewCard").addEventListener("click", closeNewCardModal);
+  document.getElementById("btnNewCard").addEventListener("click", () => document.getElementById("newCardModal").classList.add("open"));
+  document.getElementById("btnCancelNewCard").addEventListener("click", () => document.getElementById("newCardModal").classList.remove("open"));
   document.getElementById("btnSubmitNewCard").addEventListener("click", () => {
     const prompt = document.getElementById("ncPrompt").value.trim();
     const answer = document.getElementById("ncAnswer").value.trim();
-    if (!prompt || !answer) {
-      showToast("Completa frente y reverso");
-      return;
-    }
-    const id = `C${String(state.customCards.length + 1).padStart(2, "0")}`;
+    if (!prompt || !answer) { showToast("Completa frente y reverso"); return; }
+    const g = document.getElementById("ncGender").value;
     state.customCards.push({
-      id,
-      type: document.getElementById("ncType").value,
-      topic: "Captura video",
-      prompt,
-      answer,
-      writeAnswer: document.getElementById("ncWrite").value.trim() || answer,
+      id: `N${String(state.customCards.length + 1).padStart(2, "0")}`,
+      type: ["der", "die", "das"].includes(g) ? "Sustantivo" : g === "verb" ? "Verbo" : "Estructura",
+      gender: g, img: g === "verb" ? "verb" : g === "grammar" ? "grammar" : "thing",
+      term: answer.split(",")[0].trim(), plural: "",
+      prompt, answer, writeAnswer: document.getElementById("ncWrite").value.trim() || answer,
       morphology: document.getElementById("ncMorph").value.trim(),
-      example: document.getElementById("ncExample").value.trim(),
-      why: "",
-      blocks: []
+      example: document.getElementById("ncExample").value.trim(), why: ""
     });
-    saveState();
+    saveState(); updateDueBadge();
     ["ncPrompt", "ncAnswer", "ncWrite", "ncMorph", "ncExample"].forEach((k) => { document.getElementById(k).value = ""; });
-    closeNewCardModal();
-    rebuildQueue();
-    updateHeaderAndBadges();
-    renderSrs();
-    showToast(`Tarjeta ${id} guardada`);
+    document.getElementById("newCardModal").classList.remove("open");
+    rebuildQueue(); renderSrs(); showToast("Tarjeta añadida ✓");
   });
 
-  // Fluency tabs & controls
-  document.querySelectorAll("#fluencySeg button").forEach((b) => {
-    b.addEventListener("click", () => selectFluencyTab(b.dataset.ftab));
+  document.querySelectorAll("#verbsModeSeg button").forEach((b) => b.addEventListener("click", () => {
+    vTab = b.dataset.vtab;
+    document.querySelectorAll("#verbsModeSeg button").forEach((x) => x.classList.toggle("active", x === b));
+    renderVerbs();
+  }));
+  document.querySelectorAll("#verbsFilterRow .phase-pill").forEach((b) => b.addEventListener("click", () => {
+    vGroup = b.dataset.vgroup;
+    document.querySelectorAll("#verbsFilterRow .phase-pill").forEach((x) => x.classList.toggle("active", x === b));
+    renderVerbs();
+  }));
+
+  document.getElementById("dictSearch").addEventListener("input", (e) => { dictQuery = e.target.value; renderDict(); });
+  document.querySelectorAll("#dictFilterRow .phase-pill").forEach((b) => b.addEventListener("click", () => {
+    dictCat = b.dataset.dcat;
+    document.querySelectorAll("#dictFilterRow .phase-pill").forEach((x) => x.classList.toggle("active", x === b));
+    renderDict();
+  }));
+
+  document.querySelectorAll("#moreSeg button").forEach((b) => b.addEventListener("click", () => { moreTab = b.dataset.mtab; renderMore(); }));
+  document.getElementById("btnRecToggle").addEventListener("click", () => toggleRecording());
+  document.getElementById("btnUploadAudio").addEventListener("click", () => document.getElementById("audioFileInput").click());
+  document.getElementById("audioFileInput").addEventListener("change", async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    await saveRecording({
+      id: "up_" + Date.now(), label: document.getElementById("recTagInput").value.trim() || file.name,
+      date: todayISO(), duration: 0, mime: file.type || "audio/mpeg",
+      ext: (file.name.split(".").pop() || "mp3"), createdAt: Date.now(), blob: file
+    });
+    renderAudioVault(); showToast("Audio importado offline ✓"); e.target.value = "";
   });
 
   document.getElementById("btnTimerToggle").addEventListener("click", () => {
-    if (timerInterval) {
-      stopTimer();
-    } else {
-      timerInterval = setInterval(() => {
-        timerLeft--;
-        if (timerLeft <= 0) {
-          advanceRound();
-        } else {
-          renderTimerUI();
-        }
-      }, 1000);
-    }
+    if (tInt) { clearInterval(tInt); tInt = null; }
+    else { tInt = setInterval(() => { tLeft--; if (tLeft <= 0) advance432(); else renderTimerUI(); }, 1000); }
     renderTimerUI();
   });
-
-  document.getElementById("btnTimerNext").addEventListener("click", advanceRound);
+  document.getElementById("btnTimerNext").addEventListener("click", advance432);
   document.getElementById("btnTimerReset").addEventListener("click", () => {
-    stopTimer();
-    timerRound = 0;
-    timerLeft = ROUND_SECONDS[0];
-    renderTimerUI();
+    if (tInt) { clearInterval(tInt); tInt = null; }
+    tRound = 0; tLeft = ROUND_SECONDS[0]; renderTimerUI();
   });
 
-  const outTa = document.getElementById("outputTextarea");
-  outTa.addEventListener("input", () => {
-    const wc = outTa.value.trim() ? outTa.value.trim().split(/\s+/).length : 0;
-    document.getElementById("outputWordCount").textContent = `${wc} palabras`;
-  });
-
-  document.getElementById("btnSaveOutput").addEventListener("click", () => {
-    const text = outTa.value.trim();
-    if (!text) {
-      showToast("Escribe al menos una frase");
-      return;
-    }
-    const wc = text.split(/\s+/).length;
-    const day = pack.days.find((d) => d.id === state.selectedDay) || pack.days[0];
-    state.outputLogs.push({ date: todayISO(), dayId: day.id, topic: day.pmTitle, text, words: wc });
-    outTa.value = "";
-    document.getElementById("outputWordCount").textContent = "0 palabras";
-    addMinutes("output", 10);
-    renderFluency();
-    showToast("Monólogo guardado (+10 min Output)");
-  });
-
-  // Exports & Imports
   document.getElementById("btnExportTxt").addEventListener("click", async () => {
-    const txt = buildTxtSummary();
+    const txt = buildSummaryTxt();
     const prev = document.getElementById("exportPreview");
-    prev.textContent = txt;
-    prev.style.display = "block";
-    try {
-      await navigator.clipboard.writeText(txt);
-      showToast("Resumen copiado");
-    } catch (_) {
-      downloadFile(`deutschbus_resumen_${todayISO()}.txt`, txt, "text/plain;charset=utf-8");
-      showToast("Resumen .txt descargado");
-    }
+    prev.textContent = txt; prev.style.display = "block";
+    try { await navigator.clipboard.writeText(txt); showToast("Resumen copiado"); }
+    catch (_) { downloadFile(`deutschbus_resumen_${todayISO()}.txt`, txt, "text/plain;charset=utf-8"); showToast("Resumen .txt descargado"); }
   });
-
   document.getElementById("btnExportJson").addEventListener("click", () => {
-    const payload = JSON.stringify({ exportedAt: new Date().toISOString(), state }, null, 2);
-    downloadFile(`deutschbus_backup_${todayISO()}.json`, payload, "application/json");
+    downloadFile(`deutschbus_backup_${todayISO()}.json`, JSON.stringify({ exportedAt: new Date().toISOString(), state }, null, 2), "application/json");
     showToast("Respaldo .json descargado");
   });
-
   document.getElementById("btnExportCsv").addEventListener("click", () => {
-    const csvCell = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-    const rows = [["ID", "Front", "Back", "Example", "Stage", "NextDate"].map(csvCell).join(",")];
+    const cc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const rows = [["ID", "Gender", "Front", "Back", "Example", "Stage", "NextDate"].map(cc).join(",")];
     allCards().forEach((c) => {
       const p = getCardProg(c.id);
-      rows.push([c.id, c.prompt, `${c.answer} | ${c.morphology || ""}`, c.example || "", p.stage, p.nextDate || ""].map(csvCell).join(","));
+      rows.push([c.id, c.gender, c.prompt, `${c.answer} | ${c.morphology || ""}`, c.example || "", p.stage, p.nextDate || ""].map(cc).join(","));
     });
     downloadFile(`deutschbus_srs_${todayISO()}.csv`, "\uFEFF" + rows.join("\n"), "text/csv;charset=utf-8");
     showToast("CSV descargado");
   });
-
-  document.getElementById("btnImportJson").addEventListener("click", () => {
-    document.getElementById("importFileInput").click();
-  });
-
+  document.getElementById("btnImportJson").addEventListener("click", () => document.getElementById("importFileInput").click());
   document.getElementById("importFileInput").addEventListener("change", (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
+    const f = e.target.files[0]; if (!f) return;
+    const r = new FileReader();
+    r.onload = () => {
       try {
-        const obj = JSON.parse(String(reader.result));
-        if (obj.state && typeof obj.state === "object") {
-          state = { ...defaultState(), ...obj.state };
-          saveState();
-          applyTheme();
-          rebuildQueue();
-          updateHeaderAndBadges();
-          renderProgress();
-          showToast("Respaldo restaurado ✓");
-        } else if (Array.isArray(obj.customCards)) {
-          state.customCards = state.customCards.concat(obj.customCards);
-          saveState();
-          rebuildQueue();
-          updateHeaderAndBadges();
-          showToast(`${obj.customCards.length} tarjetas importadas`);
-        } else {
-          showToast("Formato JSON no reconocido");
-        }
-      } catch (_) {
-        showToast("Error leyendo archivo JSON");
-      }
+        const obj = JSON.parse(String(r.result));
+        if (obj.state) { state = { ...defaultState(), ...obj.state }; saveState(); applyTheme(); rebuildQueue(); updateDueBadge(); renderMoreTime(); showToast("Respaldo restaurado ✓"); }
+        else showToast("JSON no válido");
+      } catch (_) { showToast("Error leyendo JSON"); }
     };
-    reader.readAsText(file);
-    e.target.value = "";
+    r.readAsText(f); e.target.value = "";
   });
 
-  // Reset modal
-  const resetModal = document.getElementById("resetModal");
-  document.getElementById("btnResetAll").addEventListener("click", () => resetModal.classList.add("open"));
-  document.getElementById("btnCancelReset").addEventListener("click", () => resetModal.classList.remove("open"));
+  document.getElementById("btnResetAll").addEventListener("click", () => document.getElementById("resetModal").classList.add("open"));
+  document.getElementById("btnCancelReset").addEventListener("click", () => document.getElementById("resetModal").classList.remove("open"));
   document.getElementById("btnConfirmReset").addEventListener("click", () => {
     localStorage.removeItem(STORAGE_KEY);
-    state = defaultState();
-    saveState();
-    applyTheme();
-    rebuildQueue();
-    updateHeaderAndBadges();
-    activeStepIdx = null;
-    resetModal.classList.remove("open");
-    renderProgress();
-    showToast("Progreso reiniciado");
+    state = defaultState(); saveState(); applyTheme(); rebuildQueue(); updateDueBadge();
+    document.getElementById("resetModal").classList.remove("open");
+    renderMoreTime(); showToast("Progreso reiniciado");
   });
 
-  // PWA Install Prompt (Android Chrome)
+  // PWA install prompt
   let deferredPrompt = null;
   window.addEventListener("beforeinstallprompt", (e) => {
-    e.preventDefault();
-    deferredPrompt = e;
+    e.preventDefault(); deferredPrompt = e;
     document.getElementById("installBanner").classList.add("show");
     document.getElementById("btnInstallSettings").style.display = "inline-flex";
   });
-
-  async function triggerInstall() {
+  async function installApp() {
     if (!deferredPrompt) return;
-    deferredPrompt.prompt();
-    const { outcome } = await deferredPrompt.userChoice;
-    deferredPrompt = null;
+    deferredPrompt.prompt(); await deferredPrompt.userChoice; deferredPrompt = null;
     document.getElementById("installBanner").classList.remove("show");
     document.getElementById("btnInstallSettings").style.display = "none";
-    if (outcome === "accepted") showToast("DeutschBus instalado ✓");
   }
-
-  document.getElementById("btnInstallTop").addEventListener("click", triggerInstall);
-  document.getElementById("btnInstallSettings").addEventListener("click", triggerInstall);
-
+  document.getElementById("btnInstallTop").addEventListener("click", installApp);
+  document.getElementById("btnInstallSettings").addEventListener("click", installApp);
   window.addEventListener("online", updateNetworkPill);
   window.addEventListener("offline", updateNetworkPill);
 
-  // Service worker registration
   if ("serviceWorker" in navigator) {
     window.addEventListener("load", () => {
       navigator.serviceWorker.register("./sw.js").then(() => {
-        document.getElementById("pwaStatusText").textContent = "Offline listo ✓ · Todos los archivos guardados en caché local.";
-      }).catch(() => {
-        document.getElementById("pwaStatusText").textContent = "Abre en Chrome HTTPS para habilitar el modo offline completo.";
-      });
+        document.getElementById("pwaStatusText").textContent = "Offline listo (v2.0) ✓ · Todo guardado en caché local.";
+      }).catch(() => {});
     });
   }
 
   // Boot
   applyTheme();
   updateNetworkPill();
-  rebuildQueue();
-  updateHeaderAndBadges();
-  renderToday();
+  updateDueBadge();
+  updateLiveBar();
+  renderCourse();
 })();

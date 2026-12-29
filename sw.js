@@ -1,10 +1,11 @@
-const CACHE_NAME = "deutschbus-v1.0.0";
+const CACHE_NAME = "deutschbus-v2.0.0";
 const PRECACHE_ASSETS = [
   "./",
   "./index.html",
   "./styles.css",
   "./app.js",
-  "./data/week01.js",
+  "./data/illustrations.js",
+  "./data/course.js",
   "./manifest.webmanifest",
   "./icons/icon.svg",
   "./icons/icon-192.png",
