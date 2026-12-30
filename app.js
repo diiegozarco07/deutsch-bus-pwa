@@ -201,7 +201,10 @@
       customCards: [],
       lessonProgress: {},  // { lessonId: { stepsDone: {}, drills: {}, passes: {} } }
       seconds: { input: 0, output: 0, language: 0, fluency: 0 }, // REAL tracked seconds!
-      reviewsToday: { date: todayISO(), count: 0 }
+      reviewsToday: { date: todayISO(), count: 0 },
+      translationCache: {},     // { "de-es|norm": { out, source, ts } }
+      translationHistory: [],   // [{ id, dir, input, output, deText, esText, source, date }]
+      pendingTranslations: []   // [{ id, dir, input, date }]
     };
   }
 
@@ -216,7 +219,10 @@
         seconds: { input: 0, output: 0, language: 0, fluency: 0, ...(p.seconds || {}) },
         srsProgress: p.srsProgress || {},
         customCards: Array.isArray(p.customCards) ? p.customCards : [],
-        lessonProgress: p.lessonProgress || {}
+        lessonProgress: p.lessonProgress || {},
+        translationCache: p.translationCache && typeof p.translationCache === "object" ? p.translationCache : {},
+        translationHistory: Array.isArray(p.translationHistory) ? p.translationHistory : [],
+        pendingTranslations: Array.isArray(p.pendingTranslations) ? p.pendingTranslations : []
       };
     } catch (_) {
       return defaultState();
@@ -262,6 +268,7 @@
   // ── Real-time auto-tracking activity stopwatch ─────────────────────────
   let currentView = "course";
   let moreTab = "time";
+  let dictTab = "translate";
   let trackingPaused = false;
   let activeBranchLabel = "Input · Curso";
   let activeBranchKey = "input";
@@ -274,7 +281,7 @@
     }
     if (currentView === "srs") return { key: "language", label: "Language · SRS" };
     if (currentView === "verbs") return { key: "language", label: "Language · Verbos" };
-    if (currentView === "dict") return { key: "input", label: "Input · Diccio" };
+    if (currentView === "dict") return { key: "input", label: dictTab === "translate" ? "Input · Traductor" : "Input · Diccio" };
     if (currentView === "more") {
       if (moreTab === "audio") return { key: "output", label: "Output · Audios" };
       if (moreTab === "fluency") return { key: "fluency", label: "Fluency · 4-3-2" };
@@ -976,11 +983,620 @@
     document.getElementById("btnVqNext").addEventListener("click", () => { nextVerbQuiz(); renderVerbQuiz(); });
   }
 
-  // ── VIEW 4: DICCIONARIO OFFLINE ────────────────────────────────────────
+  // ── VIEW 4: DICCIONARIO Y TRADUCTOR (HÍBRIDO ONLINE/OFFLINE) ───────────
+  const translatorData = window.DEUTSCHBUS_TRANSLATOR || { phrases: [], lexicon: [] };
   let dictCat = "all";
   let dictQuery = "";
+  let trDir = "de-es"; // "de-es" | "es-de"
+  let trLastResult = null;
+  let trBusy = false;
+
+  function normKey(str) {
+    return String(str || "")
+      .toLowerCase()
+      .replace(/[.,!?;:¿¡"'«»„“”()\[\]…]/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function stripDiacriticsEs(str) {
+    return String(str || "")
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "");
+  }
+
+  function buildOfflineIndex() {
+    const deMap = new Map();       // normalized DE token/term -> { base, es, cat, note, plural }
+    const esMap = new Map();       // normalized ES token/term -> { base, de, cat, note, plural }
+    const dePhrases = new Map();   // normalized DE phrase -> { de, es, note }
+    const esPhrases = new Map();   // normalized ES phrase -> { de, es, note }
+
+    function putDe(key, val) {
+      const k = normKey(key);
+      if (!k) return;
+      if (!deMap.has(k)) deMap.set(k, val);
+    }
+    function putEs(key, val) {
+      const k = normKey(key);
+      if (!k) return;
+      if (!esMap.has(k)) esMap.set(k, val);
+      const kd = normKey(stripDiacriticsEs(k));
+      if (kd && !esMap.has(kd)) esMap.set(kd, val);
+    }
+
+    // 1. Dictionary nouns, verbs, preps, connectors
+    (course.dictionary || []).forEach((d) => {
+      const entry = { base: d.de, de: d.de, es: d.es, cat: d.cat, note: d.note || "", plural: d.plural || "" };
+      putDe(d.de, entry);
+      const bare = d.de.replace(/^(der|die|das)\s+/i, "");
+      if (bare !== d.de) {
+        putDe(bare, entry);
+        // Also index simple plural hints when written explicitly in plural/note
+        const pm = String(d.plural || "").match(/die\s+([A-Za-zÄÖÜäöüß]+)/);
+        if (pm) putDe(pm[1], { ...entry, note: `Plural de ${d.de}` + (entry.note ? ` · ${entry.note}` : "") });
+      }
+      // Split Spanish glosses by "/" so single words resolve cleanly
+      String(d.es || "").split(/\s*\/\s*/).forEach((part) => {
+        const cleanPart = part.replace(/\([^)]*\)/g, "").trim();
+        putEs(cleanPart, entry);
+        const bareEs = cleanPart.replace(/^(el|la|los|las|un|una)\s+/i, "").trim();
+        if (bareEs && bareEs !== cleanPart) putEs(bareEs, entry);
+      });
+    });
+
+    // 2. Full verb conjugations, Präteritum & Perfekt participles
+    (course.verbs || []).forEach((v) => {
+      const infClean = v.inf.replace(/\|/g, "");
+      const baseNote = `${v.es} · ${v.prep || ""} · Perfekt: ${v.perf}`;
+      const baseEntry = { base: infClean, de: infClean, es: v.es, cat: "verb", note: baseNote, plural: v.perf };
+      putDe(infClean, baseEntry);
+
+      Object.entries(v.pres || {}).forEach(([pron, form]) => {
+        const fClean = String(form).trim();
+        const pronLbl = pron === "er" ? "er/sie/es" : pron === "sie" ? "sie/Sie" : pron;
+        const formEntry = { base: `${infClean} (${pronLbl})`, de: fClean, es: `${v.es} [${pronLbl}]`, cat: "verb", note: `${infClean} · Präsens (${pronLbl}) · Perfekt: ${v.perf}`, plural: v.perf };
+        putDe(fClean, formEntry);
+        const parts = fClean.split(/\s+/);
+        if (parts.length === 2) {
+          // Separable verb parts (e.g. "stehe auf")
+          putDe(parts[0], { base: v.inf, de: v.inf, es: `${v.es} (${pronLbl}, separable)`, cat: "verb", note: `Separable: ${v.inf} · prefijo "${parts[1]}" al final`, plural: v.perf });
+        }
+      });
+
+      if (v.praet) {
+        const prClean = String(v.praet).trim();
+        putDe(prClean, { base: infClean, de: prClean, es: `${v.es} (pasado)`, cat: "verb", note: `Präteritum de ${infClean}`, plural: v.perf });
+      }
+      if (v.perf) {
+        const ppParts = String(v.perf).trim().split(/\s+/);
+        const participle = ppParts[ppParts.length - 1];
+        if (participle) {
+          putDe(participle, { base: infClean, de: participle, es: `${v.es} (participio)`, cat: "verb", note: `Perfekt: ${v.perf}`, plural: v.perf });
+        }
+      }
+      String(v.es || "").split(/\s*\/\s*/).forEach((part) => {
+        const cleanEs = part.replace(/\([^)]*\)/g, "").trim();
+        putEs(cleanEs, baseEntry);
+      });
+    });
+
+    // 3. Function words, declined articles, adverbs, adjectives, numbers
+    (translatorData.lexicon || []).forEach((item) => {
+      const entry = { base: item.de, de: item.de, es: item.es, cat: item.cat || "expr", note: item.note || "", plural: "" };
+      putDe(item.de, entry);
+      String(item.es || "").split(/\s*\/\s*/).forEach((part) => {
+        const cleanEs = part.replace(/\([^)]*\)/g, "").trim();
+        putEs(cleanEs, entry);
+      });
+    });
+
+    // 4. Phrasebook (both directions)
+    (translatorData.phrases || []).forEach((p) => {
+      const kd = normKey(p.de);
+      const ke = normKey(p.es);
+      const ked = normKey(stripDiacriticsEs(ke));
+      if (kd) dePhrases.set(kd, p);
+      if (ke) esPhrases.set(ke, p);
+      if (ked && !esPhrases.has(ked)) esPhrases.set(ked, p);
+    });
+
+    return { deMap, esMap, dePhrases, esPhrases };
+  }
+
+  const offlineIdx = buildOfflineIndex();
+
+  function tokenizeSentence(text) {
+    return String(text || "")
+      .replace(/[.,!?;:¿¡"'«»„“”()\[\]…]/g, " ")
+      .split(/\s+/)
+      .filter(Boolean);
+  }
+
+  function detectGenderFromDe(deText) {
+    const t = String(deText || "").trim();
+    if (/^der\s+/i.test(t)) return "der";
+    if (/^die\s+/i.test(t)) return "die";
+    if (/^das\s+/i.test(t)) return "das";
+    const match = offlineIdx.deMap.get(normKey(t));
+    if (match && ["der", "die", "das", "verb"].includes(match.cat)) return match.cat;
+    return "grammar";
+  }
+
+  function analyzeOffline(rawText, dir) {
+    const text = String(rawText || "").trim();
+    const norm = normKey(text);
+    const normNoDia = normKey(stripDiacriticsEs(text));
+    const cacheKey = `${dir}|${norm}`;
+    const isDeToEs = dir === "de-es";
+
+    // Build word-by-word tokens (always inspect German tokens for DE->ES, or ES tokens for ES->DE)
+    const rawTokens = tokenizeSentence(text);
+    const tokens = rawTokens.map((tok) => {
+      const k = normKey(tok);
+      const hit = isDeToEs
+        ? offlineIdx.deMap.get(k)
+        : (offlineIdx.esMap.get(k) || offlineIdx.esMap.get(normKey(stripDiacriticsEs(k))));
+      if (hit) {
+        return {
+          raw: tok,
+          found: true,
+          base: hit.base || hit.de,
+          translation: isDeToEs ? hit.es : hit.de,
+          cat: hit.cat || "expr",
+          note: hit.note || ""
+        };
+      }
+      return { raw: tok, found: false, base: tok, translation: `[${tok}]`, cat: "miss", note: "" };
+    });
+
+    const foundCount = tokens.filter((t) => t.found).length;
+    const coverage = tokens.length ? foundCount / tokens.length : 0;
+    const offlineGloss = tokens.map((t) => {
+      if (!t.found) return `[${t.raw}]`;
+      return String(t.translation).replace(/\([^)]*\)/g, "").replace(/\s+/g, " ").split("/")[0].trim();
+    }).join(" ");
+
+    // 1. Exact local cache
+    if (state.translationCache && state.translationCache[cacheKey]) {
+      const c = state.translationCache[cacheKey];
+      return { exact: true, output: c.out, source: "cache", note: "", tokens, coverage, offlineGloss };
+    }
+
+    // 2. Exact phrasebook match
+    const pHit = isDeToEs
+      ? offlineIdx.dePhrases.get(norm)
+      : (offlineIdx.esPhrases.get(norm) || offlineIdx.esPhrases.get(normNoDia));
+    if (pHit) {
+      return {
+        exact: true,
+        output: isDeToEs ? pHit.es : pHit.de,
+        source: "phrase",
+        note: pHit.note || "",
+        tokens,
+        coverage: 1,
+        offlineGloss
+      };
+    }
+
+    // 3. Exact single entry match (1–2 words in dictionary/lexicon)
+    const wHit = isDeToEs
+      ? offlineIdx.deMap.get(norm)
+      : (offlineIdx.esMap.get(norm) || offlineIdx.esMap.get(normNoDia));
+    if (wHit) {
+      return {
+        exact: true,
+        output: isDeToEs ? wHit.es : wHit.de,
+        source: "dict",
+        note: wHit.note || "",
+        tokens,
+        coverage: 1,
+        offlineGloss
+      };
+    }
+
+    return {
+      exact: false,
+      output: offlineGloss,
+      source: "offline-gloss",
+      note: coverage === 0
+        ? "No está en el diccionario local todavía."
+        : "Traducción aproximada palabra por palabra (sin internet o sin respuesta del servidor).",
+      tokens,
+      coverage,
+      offlineGloss
+    };
+  }
+
+  function buildDeTokensFromText(deText) {
+    return tokenizeSentence(deText).map((tok) => {
+      const hit = offlineIdx.deMap.get(normKey(tok));
+      if (hit) {
+        return {
+          raw: tok,
+          found: true,
+          base: hit.base || hit.de,
+          translation: hit.es,
+          cat: hit.cat || "expr",
+          note: hit.note || ""
+        };
+      }
+      return { raw: tok, found: false, base: tok, translation: "", cat: "miss", note: "" };
+    }).filter((t) => t.found);
+  }
+
+  async function translateOnline(text, dir) {
+    const sl = dir === "de-es" ? "de" : "es";
+    const tl = dir === "de-es" ? "es" : "de";
+
+    // Helper with AbortController timeout
+    async function fetchJson(url) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 4500);
+      try {
+        const res = await fetch(url, { signal: ctrl.signal });
+        clearTimeout(timer);
+        if (!res.ok) return null;
+        return await res.json();
+      } catch (_) {
+        clearTimeout(timer);
+        return null;
+      }
+    }
+
+    // Provider 1: Google translate_a/single (public GTX endpoint)
+    const gUrl = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${sl}&tl=${tl}&dt=t&q=${encodeURIComponent(text)}`;
+    const gData = await fetchJson(gUrl);
+    if (Array.isArray(gData) && Array.isArray(gData[0])) {
+      const out = gData[0].map((seg) => (Array.isArray(seg) ? seg[0] || "" : "")).join("").trim();
+      if (out) return { ok: true, out, provider: "online" };
+    }
+
+    // Provider 2: MyMemory fallback (strictly reject quota warning strings)
+    const mUrl = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${sl}|${tl}`;
+    const mData = await fetchJson(mUrl);
+    if (mData && Number(mData.responseStatus) === 200 && mData.responseData && typeof mData.responseData.translatedText === "string") {
+      const out = mData.responseData.translatedText.trim();
+      if (out && !/MYMEMORY WARNING/i.test(out)) {
+        return { ok: true, out, provider: "online" };
+      }
+    }
+
+    return { ok: false };
+  }
+
+  function recordHistory(dir, input, output, source) {
+    const deText = dir === "de-es" ? input : output;
+    const esText = dir === "de-es" ? output : input;
+    const normIn = normKey(input);
+    state.translationHistory = (state.translationHistory || []).filter(
+      (h) => !(h.dir === dir && normKey(h.input) === normIn)
+    );
+    state.translationHistory.unshift({
+      id: "tr_" + Date.now(),
+      dir,
+      input,
+      output,
+      deText,
+      esText,
+      source,
+      date: todayISO()
+    });
+    if (state.translationHistory.length > 25) state.translationHistory.length = 25;
+  }
+
+  function saveTranslationToSrs(deText, esText, note) {
+    const gender = detectGenderFromDe(deText);
+    const cleanDe = String(deText || "").trim();
+    const cleanEs = String(esText || "").trim();
+    const stripped = cleanDe.replace(/^(der|die|das)\s+/i, "");
+    state.customCards.push({
+      id: `T${String(state.customCards.length + 1).padStart(2, "0")}`,
+      type: gender === "verb" ? "Verbo" : ["der", "die", "das"].includes(gender) ? "Sustantivo" : "Frase",
+      gender,
+      img: gender === "verb" ? "verb" : ["der", "die", "das"].includes(gender) ? "word" : "grammar",
+      term: cleanDe,
+      plural: "",
+      prompt: `¿Cómo se dice "${cleanEs}" en alemán? (___)`,
+      answer: `${cleanDe} (${cleanEs})`,
+      writeAnswer: stripped,
+      morphology: note || "Añadida desde el Traductor",
+      example: cleanDe.split(/\s+/).length >= 3 ? cleanDe : "",
+      why: ""
+    });
+    saveState();
+    updateDueBadge();
+    showToast(`"${cleanDe.slice(0, 22)}" añadida a SRS`);
+  }
+
+  function sourceBadgeHtml(source) {
+    if (source === "online") return '<span class="tag ok">Online · guardado offline</span>';
+    if (source === "cache") return '<span class="tag teal">Caché offline</span>';
+    if (source === "phrase") return '<span class="tag teal">Frase offline</span>';
+    if (source === "dict") return '<span class="tag teal">Léxico offline</span>';
+    return '<span class="tag amber">Desglose offline</span>';
+  }
+
+  function renderTranslatorUI() {
+    const isDeEs = trDir === "de-es";
+    const fromEl = document.getElementById("trDirFrom");
+    const toEl = document.getElementById("trDirTo");
+    const inpEl = document.getElementById("trInput");
+    if (fromEl) fromEl.textContent = isDeEs ? "Alemán" : "Español";
+    if (toEl) toEl.textContent = isDeEs ? "Español" : "Alemán";
+    if (inpEl) inpEl.placeholder = isDeEs ? "Escribe una palabra o frase en alemán…" : "Escribe una palabra o frase en español…";
+
+    renderTranslatorResult();
+    renderPendingTranslations();
+    renderTranslationHistory();
+  }
+
+  function renderTranslatorResult() {
+    const box = document.getElementById("trResult");
+    if (!box) return;
+    if (trBusy) {
+      box.innerHTML = '<div class="tr-result-card"><span class="tag teal">Traduciendo…</span><p class="muted mt-2 mb-0">Consultando servicio en línea (con respaldo offline).</p></div>';
+      return;
+    }
+    if (!trLastResult) {
+      box.innerHTML = "";
+      return;
+    }
+
+    const r = trLastResult;
+    const deText = r.dir === "de-es" ? r.input : r.output;
+    const esText = r.dir === "de-es" ? r.output : r.input;
+    const cardGender = ["der", "die", "das"].includes(detectGenderFromDe(deText)) ? `tr-${detectGenderFromDe(deText)}` : "";
+    const outColorCls = r.dir === "es-de" ? genderTextClass(detectGenderFromDe(deText)) : "";
+    const sl = r.dir === "de-es" ? "de" : "es";
+    const tl = r.dir === "de-es" ? "es" : "de";
+    const tokensToShow = (r.deTokens && r.deTokens.length) ? r.deTokens : (r.tokens || []);
+    const showQueueBtn = r.source === "offline-gloss";
+    const showExtLinks = showQueueBtn && navigator.onLine;
+    const alreadyPending = (state.pendingTranslations || []).some((p) => p.dir === r.dir && normKey(p.input) === normKey(r.input));
+
+    box.innerHTML = `
+      <div class="tr-result-card ${cardGender}">
+        <div class="card-tags">
+          ${sourceBadgeHtml(r.source)}
+          ${speakBtnsHtml(deText)}
+        </div>
+        <div class="tr-out-text ${outColorCls}">${esc(r.output || "Sin traducción local")}</div>
+        ${r.note ? `<div class="tr-note">${esc(r.note)}</div>` : ""}
+        <div class="row-wrap mt-2">
+          <button id="btnTrCopy" type="button" class="btn btn-outline btn-sm">Copiar</button>
+          <button id="btnTrAddSrs" type="button" class="btn btn-soft btn-sm">+ SRS</button>
+          ${showQueueBtn ? `<button id="btnTrQueue" type="button" class="btn btn-amber btn-sm" ${alreadyPending ? "disabled" : ""}>${alreadyPending ? "En cola Wi-Fi" : "Guardar para Wi-Fi"}</button>` : ""}
+        </div>
+        ${showExtLinks ? `
+          <div class="tr-ext-links">
+            <a class="tr-ext-link" href="https://translate.google.com/?sl=${sl}&tl=${tl}&text=${encodeURIComponent(r.input)}&op=translate" target="_blank" rel="noopener">Google Translate ↗</a>
+            <a class="tr-ext-link" href="https://www.deepl.com/translator#${sl}/${tl}/${encodeURIComponent(r.input)}" target="_blank" rel="noopener">DeepL ↗</a>
+          </div>
+        ` : ""}
+        ${tokensToShow.length ? `
+          <div class="tr-tokens-title">Desglose palabra por palabra (colores de género)</div>
+          <div class="tr-tokens">
+            ${tokensToShow.map((t) => {
+              const cls = ["der", "die", "das", "verb"].includes(t.cat) ? `tok-${t.cat}` : (!t.found ? "tok-miss" : "");
+              const label = t.found ? (t.base || t.raw) : t.raw;
+              const rawSub = String(t.translation || "");
+              const sub = t.found ? rawSub.split(/\/(?![^(]*\))/)[0].trim() : "sin entrada local";
+              return `<div class="tr-tok ${cls}" title="${esc(t.note || "")}"><strong>${esc(label)}</strong><span>${esc(sub)}</span></div>`;
+            }).join("")}
+          </div>
+        ` : ""}
+      </div>
+    `;
+
+    const cpy = document.getElementById("btnTrCopy");
+    if (cpy) cpy.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(r.output);
+        showToast("Traducción copiada");
+      } catch (_) {
+        showToast("No se pudo copiar");
+      }
+    });
+
+    const addSrs = document.getElementById("btnTrAddSrs");
+    if (addSrs) addSrs.addEventListener("click", () => {
+      saveTranslationToSrs(deText, esText, r.note || "Desde el Traductor");
+    });
+
+    const qBtn = document.getElementById("btnTrQueue");
+    if (qBtn && !alreadyPending) qBtn.addEventListener("click", () => {
+      state.pendingTranslations.unshift({ id: "pq_" + Date.now(), dir: r.dir, input: r.input, date: todayISO() });
+      saveState();
+      renderTranslatorResult();
+      renderPendingTranslations();
+      showToast("Guardada para traducir con Wi-Fi");
+    });
+  }
+
+  function renderPendingTranslations() {
+    const wrap = document.getElementById("trPendingWrap");
+    const list = document.getElementById("trPendingList");
+    if (!wrap || !list) return;
+    const pending = state.pendingTranslations || [];
+    if (!pending.length) {
+      wrap.style.display = "none";
+      return;
+    }
+    wrap.style.display = "block";
+    list.innerHTML = pending.map((p) => `
+      <div class="tr-hist-item">
+        <div class="tr-hist-body" data-pqrun="${esc(p.id)}">
+          <div class="tr-hist-de">${esc(p.input)}</div>
+          <div class="tr-hist-meta">${p.dir === "de-es" ? "DE → ES" : "ES → DE"} · ${esc(p.date)}</div>
+        </div>
+        <div class="tr-hist-actions">
+          <button type="button" class="btn btn-danger-soft tr-mini-btn" data-pqdel="${esc(p.id)}">Quitar</button>
+        </div>
+      </div>
+    `).join("");
+
+    list.querySelectorAll("[data-pqrun]").forEach((el) => el.addEventListener("click", () => {
+      const p = pending.find((x) => x.id === el.dataset.pqrun);
+      if (!p) return;
+      trDir = p.dir;
+      document.getElementById("trInput").value = p.input;
+      runTranslation(p.input);
+    }));
+    list.querySelectorAll("[data-pqdel]").forEach((btn) => btn.addEventListener("click", () => {
+      state.pendingTranslations = state.pendingTranslations.filter((x) => x.id !== btn.dataset.pqdel);
+      saveState();
+      renderPendingTranslations();
+      renderTranslatorResult();
+    }));
+  }
+
+  function renderTranslationHistory() {
+    const wrap = document.getElementById("trHistoryWrap");
+    const list = document.getElementById("trHistoryList");
+    if (!wrap || !list) return;
+    const hist = state.translationHistory || [];
+    if (!hist.length) {
+      wrap.style.display = "none";
+      return;
+    }
+    wrap.style.display = "block";
+    list.innerHTML = hist.map((h) => {
+      const g = detectGenderFromDe(h.deText);
+      const cls = genderTextClass(g);
+      return `<div class="tr-hist-item">
+        <div class="tr-hist-body" data-hreplay="${esc(h.id)}">
+          <div class="tr-hist-de ${cls}">${esc(h.deText)}</div>
+          <div class="tr-hist-es">${esc(h.esText)}</div>
+          <div class="tr-hist-meta">${h.dir === "de-es" ? "DE → ES" : "ES → DE"} · ${esc(h.source)} · ${esc(h.date)}</div>
+        </div>
+        <div class="tr-hist-actions">
+          ${speakBtnsHtml(h.deText)}
+          <div class="row" style="gap:4px;">
+            <button type="button" class="btn btn-soft tr-mini-btn" data-hsrs="${esc(h.id)}">+ SRS</button>
+            <button type="button" class="btn btn-outline tr-mini-btn" data-hdel="${esc(h.id)}" aria-label="Eliminar">✕</button>
+          </div>
+        </div>
+      </div>`;
+    }).join("");
+
+    list.querySelectorAll("[data-hreplay]").forEach((el) => el.addEventListener("click", () => {
+      const h = hist.find((x) => x.id === el.dataset.hreplay);
+      if (!h) return;
+      trDir = h.dir;
+      document.getElementById("trInput").value = h.input;
+      const deTokens = h.dir === "de-es" ? analyzeOffline(h.input, "de-es").tokens : buildDeTokensFromText(h.deText);
+      trLastResult = { dir: h.dir, input: h.input, output: h.output, source: "cache", note: "", tokens: deTokens, deTokens };
+      renderTranslatorUI();
+    }));
+    list.querySelectorAll("[data-hsrs]").forEach((btn) => btn.addEventListener("click", () => {
+      const h = hist.find((x) => x.id === btn.dataset.hsrs);
+      if (!h) return;
+      saveTranslationToSrs(h.deText, h.esText, "Desde historial del Traductor");
+    }));
+    list.querySelectorAll("[data-hdel]").forEach((btn) => btn.addEventListener("click", () => {
+      state.translationHistory = state.translationHistory.filter((x) => x.id !== btn.dataset.hdel);
+      saveState();
+      renderTranslationHistory();
+    }));
+  }
+
+  async function runTranslation(rawText) {
+    const text = String(rawText ?? document.getElementById("trInput").value ?? "").trim();
+    if (!text) {
+      showToast("Escribe una palabra o frase");
+      return;
+    }
+    const dir = trDir;
+    const norm = normKey(text);
+    const cacheKey = `${dir}|${norm}`;
+    const local = analyzeOffline(text, dir);
+
+    // 1. Instant offline hit (cache, exact phrase, or exact word)
+    if (local.exact) {
+      const deTokens = dir === "de-es" ? local.tokens : buildDeTokensFromText(local.output);
+      trLastResult = {
+        dir, input: text, output: local.output, source: local.source,
+        note: local.note, tokens: local.tokens, deTokens
+      };
+      if (local.source !== "cache") {
+        state.translationCache[cacheKey] = { out: local.output, source: local.source, ts: Date.now() };
+      }
+      recordHistory(dir, text, local.output, local.source === "cache" ? "caché" : "offline");
+      saveState();
+      renderTranslatorUI();
+      return;
+    }
+
+    // 2. Online full-sentence translation when Wi-Fi is available
+    if (navigator.onLine) {
+      trBusy = true;
+      renderTranslatorResult();
+      const online = await translateOnline(text, dir);
+      trBusy = false;
+      if (online.ok) {
+        const deTokens = dir === "de-es" ? local.tokens : buildDeTokensFromText(online.out);
+        trLastResult = {
+          dir, input: text, output: online.out, source: "online",
+          note: "Guardada automáticamente en tu caché offline.", tokens: local.tokens, deTokens
+        };
+        state.translationCache[cacheKey] = { out: online.out, source: "online", ts: Date.now() };
+        state.pendingTranslations = (state.pendingTranslations || []).filter((p) => !(p.dir === dir && normKey(p.input) === norm));
+        recordHistory(dir, text, online.out, "online");
+        saveState();
+        renderTranslatorUI();
+        return;
+      }
+      // Server unreachable / rate-limited → show offline breakdown + fallback links
+      trLastResult = {
+        dir, input: text, output: local.output, source: "offline-gloss",
+        note: "Sin respuesta del servidor por ahora. Mostrando análisis local (puedes abrir Google Translate / DeepL abajo).",
+        tokens: local.tokens, deTokens: dir === "de-es" ? local.tokens : []
+      };
+      renderTranslatorUI();
+      return;
+    }
+
+    // 3. Offline & not exact match → show word-by-word breakdown + queue option
+    trLastResult = {
+      dir, input: text, output: local.output, source: "offline-gloss",
+      note: local.note, tokens: local.tokens, deTokens: dir === "de-es" ? local.tokens : []
+    };
+    renderTranslatorUI();
+  }
+
+  async function syncPendingTranslations() {
+    if (!navigator.onLine) {
+      showToast("Necesitas Wi-Fi para traducir pendientes");
+      return;
+    }
+    const items = (state.pendingTranslations || []).slice();
+    if (!items.length) return;
+    let done = 0;
+    for (const p of items) {
+      const res = await translateOnline(p.input, p.dir);
+      if (res.ok) {
+        const ck = `${p.dir}|${normKey(p.input)}`;
+        state.translationCache[ck] = { out: res.out, source: "online", ts: Date.now() };
+        recordHistory(p.dir, p.input, res.out, "online");
+        state.pendingTranslations = state.pendingTranslations.filter((x) => x.id !== p.id);
+        done++;
+      }
+    }
+    saveState();
+    renderTranslatorUI();
+    showToast(done ? `${done} traducción(es) completadas ✓` : "Servidor ocupado · intenta luego");
+  }
 
   function renderDict() {
+    document.querySelectorAll("#dictModeSeg button").forEach((b) => b.classList.toggle("active", b.dataset.dtab === dictTab));
+    document.getElementById("dictTranslatePane").style.display = dictTab === "translate" ? "block" : "none";
+    document.getElementById("dictListPane").style.display = dictTab === "dict" ? "block" : "none";
+    updateLiveBar();
+    if (dictTab === "translate") {
+      renderTranslatorUI();
+      return;
+    }
+
     const q = dictQuery.trim().toLowerCase();
     const list = course.dictionary.filter((d) => {
       if (dictCat !== "all" && d.cat !== dictCat) return false;
@@ -1230,7 +1846,7 @@
   function buildSummaryTxt() {
     const cards = allCards();
     const lines = [
-      `RESUMEN DEUTSCHBUS v2.0 (${todayISO()})`,
+      `RESUMEN DEUTSCHBUS v2.1.0 (${todayISO()})`,
       `Tiempo real: Input ${fmtDurationHuman(state.seconds.input)} | Output ${fmtDurationHuman(state.seconds.output)} | Language ${fmtDurationHuman(state.seconds.language)} | Fluency ${fmtDurationHuman(state.seconds.fluency)}`,
       `Lecciones: ${course.lessons.map((l) => `${l.id}:${Object.values(getLessonProg(l.id).stepsDone).filter(Boolean).length}/${l.steps.length}`).join(" · ")}`,
       `Tarjetas SRS (${cards.length}):`,
@@ -1297,6 +1913,33 @@
     document.querySelectorAll("#verbsFilterRow .phase-pill").forEach((x) => x.classList.toggle("active", x === b));
     renderVerbs();
   }));
+
+  document.querySelectorAll("#dictModeSeg button").forEach((b) => b.addEventListener("click", () => {
+    dictTab = b.dataset.dtab;
+    renderDict();
+  }));
+  document.getElementById("btnTrSwap").addEventListener("click", () => {
+    trDir = trDir === "de-es" ? "es-de" : "de-es";
+    if (trLastResult && trLastResult.output) {
+      document.getElementById("trInput").value = trLastResult.output;
+      trLastResult = null;
+    }
+    renderTranslatorUI();
+  });
+  document.getElementById("btnTrRun").addEventListener("click", () => runTranslation());
+  document.getElementById("btnTrClear").addEventListener("click", () => {
+    document.getElementById("trInput").value = "";
+    trLastResult = null;
+    renderTranslatorResult();
+    document.getElementById("trInput").focus();
+  });
+  document.getElementById("btnTrSyncPending").addEventListener("click", () => syncPendingTranslations());
+  document.getElementById("trInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      runTranslation();
+    }
+  });
 
   document.getElementById("dictSearch").addEventListener("input", (e) => { dictQuery = e.target.value; renderDict(); });
   document.querySelectorAll("#dictFilterRow .phase-pill").forEach((b) => b.addEventListener("click", () => {
@@ -1424,7 +2067,7 @@
     window.addEventListener("load", () => {
       navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" }).then((reg) => {
         reg.update().catch(() => {});
-        document.getElementById("pwaStatusText").textContent = "Versión v2.0.2 · Offline listo ✓";
+        document.getElementById("pwaStatusText").textContent = "Versión v2.1.0 · Offline listo ✓";
       }).catch(() => {});
     });
   }

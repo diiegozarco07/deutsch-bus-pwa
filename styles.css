@@ -613,6 +613,87 @@ button { cursor: pointer; border: none; background: none; }
 .mb-0 { margin-bottom: 0; }
 .muted { color: var(--ink-muted); font-size: 0.79rem; }
 
+/* ── Translator ──────────────────────────────────────────────────────── */
+.tr-dir-bar {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; margin-bottom: 10px;
+}
+.tr-lang-pill {
+  flex: 1; text-align: center; padding: 7px 10px; border-radius: 10px;
+  background: var(--bg-subtle); border: 1px solid var(--border);
+  font-size: 0.84rem; font-weight: 800; color: var(--ink);
+}
+.tr-swap-btn {
+  width: 38px; height: 36px; border-radius: 10px; flex-shrink: 0;
+  background: var(--accent-soft); color: var(--accent-ink);
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+  font-size: 1.05rem; font-weight: 800; display: grid; place-items: center;
+  transition: transform 0.14s ease;
+}
+.tr-swap-btn:active { transform: rotate(180deg) scale(0.95); }
+
+.tr-result-card {
+  background: var(--surface); border: 1.5px solid var(--border);
+  border-radius: var(--radius-md); padding: 14px;
+  box-shadow: var(--shadow-sm); margin-bottom: 11px;
+  animation: fadeUp 0.16s ease;
+}
+.tr-result-card.tr-der { border-color: var(--der-bd); background: color-mix(in srgb, var(--der-bg) 35%, var(--surface)); }
+.tr-result-card.tr-die { border-color: var(--die-bd); background: color-mix(in srgb, var(--die-bg) 35%, var(--surface)); }
+.tr-result-card.tr-das { border-color: var(--das-bd); background: color-mix(in srgb, var(--das-bg) 45%, var(--surface)); }
+
+.tr-out-text {
+  font-size: 1.18rem; font-weight: 800; line-height: 1.38;
+  margin: 10px 0 4px; word-break: break-word;
+}
+.tr-note { font-size: 0.8rem; color: var(--ink-soft); margin: 2px 0 10px; }
+
+.tr-tokens-title {
+  font-size: 0.69rem; font-weight: 800; text-transform: uppercase;
+  letter-spacing: 0.05em; color: var(--ink-muted); margin: 12px 0 6px;
+  border-top: 1px dashed var(--border-strong); padding-top: 10px;
+}
+.tr-tokens { display: flex; flex-wrap: wrap; gap: 6px; }
+.tr-tok {
+  border-radius: 10px; padding: 5px 9px; font-size: 0.77rem; line-height: 1.28;
+  border: 1px solid var(--border); background: var(--bg-subtle); color: var(--ink);
+  max-width: 100%;
+}
+.tr-tok strong { display: block; font-size: 0.8rem; }
+.tr-tok span { color: var(--ink-soft); font-size: 0.72rem; }
+.tr-tok.tok-der { background: var(--der-bg); border-color: var(--der-bd); color: var(--der-fg); }
+.tr-tok.tok-der span { color: var(--ink-soft); }
+.tr-tok.tok-die { background: var(--die-bg); border-color: var(--die-bd); color: var(--die-fg); }
+.tr-tok.tok-die span { color: var(--ink-soft); }
+.tr-tok.tok-das { background: var(--das-bg); border-color: var(--das-bd); color: var(--das-fg); }
+.tr-tok.tok-das span { color: var(--ink-soft); }
+.tr-tok.tok-verb { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 35%, transparent); color: var(--accent-ink); }
+.tr-tok.tok-verb span { color: var(--ink-soft); }
+.tr-tok.tok-miss { border-style: dashed; color: var(--ink-muted); }
+
+.tr-ext-links { display: flex; gap: 7px; flex-wrap: wrap; margin-top: 9px; }
+.tr-ext-link {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 5px 10px; border-radius: 8px;
+  background: var(--bg-subtle); border: 1px solid var(--border-strong);
+  color: var(--accent-ink); text-decoration: none; font-size: 0.75rem; font-weight: 700;
+}
+
+.tr-hist-item {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 12px; padding: 10px 11px; margin-bottom: 7px;
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 8px;
+}
+.tr-hist-body { flex: 1; min-width: 0; cursor: pointer; }
+.tr-hist-de { font-weight: 800; font-size: 0.9rem; line-height: 1.25; }
+.tr-hist-es { font-size: 0.79rem; color: var(--ink-soft); margin-top: 2px; }
+.tr-hist-meta { font-size: 0.68rem; color: var(--ink-muted); margin-top: 3px; }
+.tr-hist-actions { display: flex; flex-direction: column; gap: 4px; align-items: flex-end; flex-shrink: 0; }
+.tr-mini-btn {
+  min-height: 26px; padding: 2px 8px; font-size: 0.7rem;
+  border-radius: 8px; font-weight: 700;
+}
+
 @media (min-width: 600px) {
   .modal-bg { align-items: center; }
 }
